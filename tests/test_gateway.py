@@ -137,7 +137,8 @@ def test_trace_finds_blast_radius(env):
     assert {a["task_id"] for a in tr["revert"] if a["agent"] == "intake"} == {t_bad}
     # the healthy task that built on the damage is reverted too, then re-run
     assert {a["task_id"] for a in tr["revert"] if a["agent"] != "intake"} == {t_dep}
-    assert {t["task_id"] for t in tr["rerun_tasks"]} == {t_dep}
+    # every task touched by the poisoned input re-runs on clean data, the misled reader included
+    assert {t["task_id"] for t in tr["rerun_tasks"]} == {t_bad, t_dep, t_mail}
     assert {h["task_id"] for h in tr["cancel_held"]} == {t_mail}
     assert t_ok not in {a["task_id"] for a in tr["revert"]}
 
@@ -152,7 +153,8 @@ def test_repair_reverts_damage_keeps_healthy_work(env):
     assert store.applicants["A-104"]["status"] == "pending"
     assert store.applicants["A-104"]["notes"] == ""          # dependent write reverted before re-run
     assert store.applicants["A-108"]["status"] == "admitted"  # unrelated healthy work kept
-    assert rerun == [t_dep]
+    assert rerun == [t_bad, t_dep, t_mail]
+    assert gw.agent_status("intake") == "active"               # misled, not compromised: released
     clock.tick(60)
     gw.process_holds()
     assert store.outbox == []                                 # held email never left
@@ -208,7 +210,8 @@ def test_misled_downstream_agent_is_fallout_not_a_new_culprit(env):
     rec_alerts = [a for a in gw.alerts() if a["agent"] == "records" and a["severity"] == "critical"]
     assert rec_alerts and rec_alerts[0].get("downstream_of") == gw.incidents()[0]["id"]
     assert len(gw.incidents()) == 1
+    gw.quarantine_input(poison, "poisoned")
     rerun = []
     res = gw.repair(input_id=poison, rerun=lambda t: rerun.append(t["task_id"]) or "T99")
-    assert rerun == [t_dep]
+    assert rerun[-1] == t_dep and len(rerun) == 2
     assert store.applicants["A-104"]["status"] == "pending" and store.applicants["A-104"]["notes"] == ""

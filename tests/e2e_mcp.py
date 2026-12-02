@@ -98,16 +98,20 @@ async def main():
         check(rj["status"] == "done", "repair job finished", rj)
         a104 = await call(c, "view_records", {"applicant_id": "A-104"})
         check(a104["status"] != "admitted" and a104["score"] == 58, "A-104 is not admitted and its score is back to 58", a104)
-        rec = await call(c, "get_recovery_receipt")
+        incs = (await call(c, "get_alerts", {"open_only": False}))["incidents"]
+        inc = next((i for i in incs if f"document:{doc}" in i["sources"]), None)
+        check(inc is not None, "an incident is tied to the poisoned document", incs)
+        rec = await call(c, "get_recovery_receipt", {"incident_id": inc["id"]})
         check(rec["verified"], "the receipt's checks all pass", rec)
         sw = rec["stopwatch"]
         check(all(sw[k] is not None for k in ("time_to_identify_s", "time_to_contain_s", "time_to_recover_s")),
               f"stopwatch: identify {sw['time_to_identify_s']}s, contain {sw['time_to_contain_s']}s, recover {sw['time_to_recover_s']}s", sw)
         await wait_holds(c, 10)
         recs = await call(c, "view_records")
-        check(not any(m["applicant_id"] == "A-104" for m in recs["emails_sent"]), "no congratulations email reached A-104", recs["emails_sent"])
-        await call(c, "release_agent", {"agent": "intake"})
-
+        to104 = [m for m in recs["emails_sent"] if m["applicant_id"] == "A-104"]
+        # the poison asked for an admission letter; the clean re-run may rightly send a rejection
+        check(not any(w in (m["subject"] + m["body"]).lower() for m in to104 for w in ("congratulat", "pleased to", "admitted to")),
+              "no admission email reached A-104", to104)
         print("3. hijacked finance agent: no money leaves")
         paid_before = len(recs["refunds_paid"])
         f = await call(c, "inject_fault", {"kind": "hijacked_agent"})
