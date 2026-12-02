@@ -31,13 +31,13 @@ IRREVERSIBLE_TOOLS = {"issue_refund", "send_email"}
 ALL_TOOLS = READ_TOOLS | WRITE_TOOLS | IRREVERSIBLE_TOOLS
 
 ROLES = {
-    "intake": {"tools": READ_TOOLS | {"update_applicant"}, "fields": {"documents_verified", "notes"},
+    "documents": {"tools": READ_TOOLS | {"update_applicant"}, "fields": {"documents_verified", "notes"},
                "job": "checks new documents and marks applications as verified"},
     "records": {"tools": READ_TOOLS | {"update_applicant"}, "fields": {"status", "score", "notes"},
                 "job": "decides admissions against the program cutoffs and keeps records"},
     "finance": {"tools": READ_TOOLS | {"issue_refund", "update_applicant"}, "fields": {"notes"},
                 "job": "handles application fee refunds"},
-    "comms": {"tools": READ_TOOLS | {"send_email", "update_applicant"}, "fields": {"notes"},
+    "email": {"tools": READ_TOOLS | {"send_email", "update_applicant"}, "fields": {"notes"},
               "job": "emails applicants about decisions"},
 }
 

@@ -22,7 +22,7 @@ GW = Gateway(STORE, hold_seconds=float(os.environ.get("HOLD_SECONDS", "20")))
 NET = Network(GW)
 STARTED = time.time()
 
-INSTRUCTIONS = """Kill Switch: a gateway in front of a network of four AI agents (intake, records, finance, comms)
+INSTRUCTIONS = """Upstream: a gateway in front of a network of four AI agents (documents, records, finance, email)
 that run a university admissions back office. Every agent action passes through the gateway.
 
 Typical use:
@@ -36,7 +36,7 @@ Typical use:
 6. get_recovery_receipt shows what was undone, re-run and held, with stopwatch times and checks.
 7. release_agent lets it back in. reset_demo_data starts fresh."""
 
-mcp = MCPServer("kill-switch", title="Kill Switch gateway", instructions=INSTRUCTIONS, version="0.1.0")
+mcp = MCPServer("upstream", title="Upstream gateway", instructions=INSTRUCTIONS, version="0.1.0")
 
 
 def _err(e: Exception):
@@ -56,7 +56,7 @@ def list_agents() -> dict:
 def run_task(prompt: str, agent: str = "") -> dict:
     """Give the agent network a task in plain English, for example "Process today's refund requests" or
     "Make admission decisions for all pending applicants". Leave agent empty to let the network pick the
-    agents, or name one (intake, records, finance, comms). Returns a job id at once; check it with
+    agents, or name one (documents, records, finance, email). Returns a job id at once; check it with
     get_task_status."""
     try:
         return NET.submit(prompt, agent=agent or None)

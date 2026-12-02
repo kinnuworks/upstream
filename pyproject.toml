@@ -1,5 +1,5 @@
 [project]
-name = "killswitch"
+name = "upstream"
 version = "0.1.0"
 description = "A gateway that traces, quarantines and selectively undoes damage in a network of AI agents"
 authors = [
