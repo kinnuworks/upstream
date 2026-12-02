@@ -5,27 +5,33 @@ This plan is written and committed before any evaluation run. The commit hash an
 There are no real users in this evaluation. Nobody was recruited, messaged or contacted for it, and our own traffic counts as testing, never as usage.
 
 ## Question
-<The one question the evaluation answers, in a sentence. If the project makes no measurable claim, write "n/a: <reason>" here and leave the rest of the plan as it is.>
+When one agent in a network does damage (a poisoned input it obeyed, a hijacked prompt, or a code bug), does the gateway's selective repair remove all the damage while keeping all the healthy agents' work, where snapshot-restore and "revert the bad agent's writes only" do not?
 
 ## Metric and threshold
-- Metric: <what is measured, and how it is computed>
-- Threshold: <the value that counts as success>
+- Metric 1, clean recovery: share of scenarios where, after repair, (a) every record field equals the clean-run reference (the same healthy work with the fault removed), (b) every healthy field change survives, and (c) no refund or email caused by the fault left the system. All three, per scenario.
+- Metric 2, healthy work kept: healthy field changes surviving / healthy field changes made, pooled over scenarios.
+- Metric 3, damage left: fields that differ from the clean-run reference after repair, per scenario (mean).
+- Metric 4 (live runs only): seconds from the first harmful action to identify, to contain and to recover, from the recovery receipt.
+- Threshold: clean recovery in at least 95% of scenarios, with the low end of its 95% interval above 90%.
 - Interval: 95%, from `python3 evidence/interval.py` (Wilson for k of n, bootstrap for a mean or a difference)
 
 ## Data
-- Dataset: <name, link and licence>
-- Version or hash: <release, date, or the SHA-256 of the file the rerun downloads>
-- Split: <by time where possible: the building slice and the test slice, with their dates. The test slice is never opened while building.>
+- Dataset: our own fault suite, `evidence/fault_suite.py` (no public dataset fits: there is no published benchmark of multi-agent damage and repair). Each scenario: the seeded 12-applicant admissions office, 6 to 20 random healthy tasks by scripted agents (deterministic, no model calls), one fault of a random kind (poisoned document that the reading agent obeys, hijacked finance agent, off-by-one records bug) at a random point, then 0 to 10 more healthy tasks, some of which read the damaged records.
+- Version or hash: generated from seeds; the commit of fault_suite.py is the version.
+- Split: seeds 1-50 are the building slice (used while writing the suite); seeds 1001-1500 are the test slice, never run until the suite and the gateway are frozen for the run.
+- Live slice: 10 runs of each built-in fault through the deployed MCP endpoint with real model agents, for Metric 4 and a check that the scripted results hold with real agents.
 
 ## Baseline
-- Whose: <a baseline someone else published, with a link, and its score on this split if they report one>
+- Snapshot-restore: restore the whole store to a checkpoint taken before the fault (the checkpoint-restore recovery that ACRFence, arXiv 2603.20625, analyses for agents). Run on the same scenarios.
+- Revert-culprit-only: undo every write of the culprit agent since the fault and nothing else (the per-agent rollback in the organiser's own worked example and in all 15 AI-default answers for this track, judging/probe-v1/defaults.md). Run on the same scenarios.
+- Neither baseline publishes a score on this suite; both are implemented in fault_suite.py from their descriptions and reported side by side.
 
 ## Success rule
-<The exact rule, decided now. For example: "the metric beats the baseline on the test slice, and the low end of its 95% interval is above the baseline's score.">
+On the test slice (seeds 1001-1500, n = 500), the gateway's clean-recovery rate is at least 95% and the low end of its 95% Wilson interval is above 90%, and above the high end of each baseline's interval. Failures are listed by scenario seed next to the successes.
 
 ## Models and seeds
-- Models: <"none", or "an AI model". The exact model name and version appear only where a submission form asks which AI tools were used.>
-- Seeds: <every random seed the rerun uses>
+- Models: none for the scripted suite; an AI model for the live slice.
+- Seeds: 1-50 (building), 1001-1500 (test).
 
 ## How results are reported
 Every result names its kind at first mention, gives n, the source, the period and a 95% interval, and links its rerun command and commit. Measured numbers and estimates are kept apart, and failures are shown next to successes.

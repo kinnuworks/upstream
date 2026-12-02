@@ -1,0 +1,6 @@
+.venv
+.kit
+.env*
+__pycache__
+judging
+field
