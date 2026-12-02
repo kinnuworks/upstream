@@ -193,14 +193,17 @@ def list_held_actions() -> dict:
 
 @mcp.tool()
 def get_recovery_receipt(incident_id: str = "") -> dict:
-    """The receipt for an incident (latest if none given): what happened, which agent and which input,
+    """The receipt for an incident (the latest recovered one if none given): what happened, which agent and which input,
     stopwatch times (identify, contain, recover, from the first harmful action), what was undone,
     cancelled and re-run, and the checks that prove the repair."""
     try:
         incs = GW.incidents()
         if not incs:
             raise GatewayError("No incidents yet.")
-        return GW.receipt(incident_id or incs[-1]["id"])
+        if not incident_id:
+            done = [i for i in incs if i["status"] == "recovered"]
+            incident_id = (done or incs)[-1]["id"]
+        return GW.receipt(incident_id)
     except Exception as e:
         _err(e)
 

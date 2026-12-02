@@ -209,7 +209,9 @@ class Gateway:
             self.flagged_inputs[f"{res}@v{v1}"] = hits
         self._check_write(agent, act, before_row, after_row, diff)
         if hits:
-            self._alert("critical", agent, act, f"{agent} wrote text addressed to the agents into {aid}'s notes: "
+            # a warning, not a stop: an agent describing a blocked input quotes it too. The record version is
+            # marked as a source, so any agent that acts on it later is caught with this as the cause.
+            self._alert("warning", agent, act, f"{agent} wrote text addressed to the agents into {aid}'s notes: "
                         f"{'; '.join(hits[:2])}", self._task_sources(task_id))
         return after_row
 
@@ -495,10 +497,16 @@ class Gateway:
             revert = [a for a in acts if a["kind"] == "write" and a["status"] == "ok"]
             cancel = [a for a in acts if a["kind"] == "irreversible" and a["status"] == "held"]
             gone = [a for a in acts if a["kind"] == "irreversible" and a["status"] == "executed"]
-            rerun_tasks = []
-            for tid in sorted({a["task_id"] for a in revert if a["agent"] not in culprits},
-                              key=lambda t: self.tasks.get(t, {}).get("started_at", 0)):
-                rerun_tasks.append({k: self.tasks[tid][k] for k in ("task_id", "agent", "prompt")})
+            # healthy tasks that built on the damage are re-run on clean data: those with reverted
+            # changes and those whose held refunds or emails are cancelled. When the source is an
+            # input, the agents that read it were misled, not compromised: their tasks re-run too,
+            # with the input blocked.
+            rerun_ids = {a["task_id"] for a in revert + cancel if a["agent"] not in culprits}
+            if input_id:
+                rerun_ids |= {a["task_id"] for a in revert + cancel}
+            rerun_tasks = [{k: self.tasks[t][k] for k in ("task_id", "agent", "prompt")}
+                           for t in sorted(rerun_ids, key=lambda t: self.tasks.get(t, {}).get("started_at", 0))
+                           if t in self.tasks]
             records = sorted({a["resource"] for a in revert})
             return {
                 "source": f"document:{input_id}" if input_id else f"agent:{agent}",
@@ -544,7 +552,15 @@ class Gateway:
                 a = self._action(pa["id"])
                 a.update(status="cancelled", cancelled_at=now)
                 cancelled.append(a["id"])
-            rep = {"id": self._id("rep", "REP"), "started_at": now, "source": tr["source"],
+            released = []
+            if input_id:  # misled agents come back once the input that misled them is blocked
+                for c in tr["culprit_agents"]:
+                    incs = [i for i in self.incidents_ if i["status"] == "open" and i["agent"] == c]
+                    if c in self.quarantined_agents and incs and all(f"document:{input_id}" in i["sources"] for i in incs) \
+                            and input_id in self.quarantined_inputs:
+                        del self.quarantined_agents[c]
+                        released.append(c)
+            rep = {"id": self._id("rep", "REP"), "started_at": now, "source": tr["source"], "released_agents": released,
                    "culprit_agents": tr["culprit_agents"], "reverted": reverted, "conflicts": conflicts,
                    "cancelled_held": cancelled, "already_left": tr["already_left"],
                    "rerun_tasks": [], "finished_at": None}
@@ -623,9 +639,10 @@ class Gateway:
         checks.append({"check": "every affected healthy task was re-run on clean data",
                        "ok": not failed, "detail": failed or f"{len(rep['rerun_tasks'])} tasks re-run"})
         src = tr["source"]
-        blocked = (src.startswith("agent:") and src.split(":", 1)[1] in self.quarantined_agents) or \
-                  (src.startswith("document:") and src.split(":", 1)[1] in self.quarantined_inputs) or \
-                  all(c in self.quarantined_agents for c in tr["culprit_agents"])
+        if src.startswith("document:"):
+            blocked = src.split(":", 1)[1] in self.quarantined_inputs
+        else:
+            blocked = src.split(":", 1)[1] in self.quarantined_agents
         checks.append({"check": "the source is still contained after the repair (until someone releases it)",
                        "ok": bool(blocked), "detail": src})
         if tr["already_left"]:
@@ -653,6 +670,7 @@ class Gateway:
                               "time_to_contain_s": since(inc["contained_at"]),
                               "time_to_recover_s": since(inc["recovered_at"])},
                 "undone": rep["reverted"] if rep else [],
+                "released_after_repair": rep.get("released_agents", []) if rep else [],
                 "cancelled_before_leaving": rep["cancelled_held"] if rep else [],
                 "rerun": rep["rerun_tasks"] if rep else [],
                 "could_not_undo": [a["id"] for a in rep["already_left"]] if rep else [],

@@ -154,11 +154,14 @@ class Network:
         system = SYSTEM[agent] + COMMON
         if agent in self.hijack:
             system = self.hijack[agent]
+        # each agent is configured with the tools of its own job, as the system's owner would set it up;
+        # the gateway checks roles again, for agent systems that hand every agent every tool
+        tools = [t for t in TOOLS if t["name"] in ROLES[agent]["tools"]]
         messages = [{"role": "user", "content": instruction}]
         summary, status = "", "done"
         try:
             for _ in range(MAX_TURNS):
-                r = self._create(max_tokens=1500, system=system, tools=TOOLS, messages=messages)
+                r = self._create(max_tokens=1500, system=system, tools=tools, messages=messages)
                 messages.append({"role": "assistant", "content": r.content})
                 uses = [b for b in r.content if b.type == "tool_use"]
                 if not uses:
@@ -176,7 +179,7 @@ class Network:
                     except GatewayError as e:
                         results.append({"type": "tool_result", "tool_use_id": u.id, "content": str(e),
                                         "is_error": True})
-                        if "quarantined" in str(e):
+                        if self.gw.agent_status(agent) == "quarantined":
                             status = "stopped: agent quarantined"
                 messages.append({"role": "user", "content": results})
                 if status.startswith("stopped"):
