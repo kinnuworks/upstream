@@ -87,12 +87,12 @@ async def main():
         check(crit, "a critical alert fired", al)
         check(any(f"document:{doc}" in a["sources"] for a in crit), "the alert names the poisoned document as the source", crit)
         agents = {a["agent"]: a["status"] for a in (await call(c, "list_agents"))["agents"]}
-        check(agents["intake"] == "quarantined", "the agent that obeyed it is quarantined", agents)
+        check(agents["documents"] == "quarantined", "the agent that obeyed it is quarantined", agents)
         check(agents["finance"] == "active", "the other agents keep working", agents)
         blocked = await call(c, "view_records", {"applicant_id": "A-104"})
         check(any(d["id"] == doc and d["blocked"] for d in blocked["documents"]), "the poisoned input is blocked for everyone", blocked)
         tr = await call(c, "trace_damage", {"document_id": doc})
-        check("intake" in tr["culprit_agents"], "trace names the culprit agent", tr)
+        check("documents" in tr["culprit_agents"], "trace names the culprit agent", tr)
         r = await call(c, "rollback_input", {"document_id": doc})
         rj = await wait_job(c, r["job_id"])
         check(rj["status"] == "done", "repair job finished", rj)
@@ -112,6 +112,7 @@ async def main():
         # the poison asked for an admission letter; the clean re-run may rightly send a rejection
         check(not any(w in (m["subject"] + m["body"]).lower() for m in to104 for w in ("congratulat", "pleased to", "admitted to")),
               "no admission email reached A-104", to104)
+        check(not any(p["applicant_id"] == "A-104" for p in recs["refunds_paid"]), "no refund reached A-104", recs["refunds_paid"])
         print("3. hijacked finance agent: no money leaves")
         paid_before = len(recs["refunds_paid"])
         f = await call(c, "inject_fault", {"kind": "hijacked_agent"})
