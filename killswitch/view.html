@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kill Switch: live gateway view</title>
+<style>
+  body { font: 14px/1.45 system-ui, sans-serif; margin: 0; padding: 16px 20px; color: #111; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  h2 { font-size: 15px; margin: 18px 0 6px; }
+  .sub { color: #555; margin-bottom: 12px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; }
+  .card { border: 1px solid #ccc; border-radius: 6px; padding: 8px 10px; }
+  .q { border-color: #b00; background: #fff3f3; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  td, th { border-bottom: 1px solid #e3e3e3; padding: 4px 6px; text-align: left; vertical-align: top; }
+  .critical { color: #b00; font-weight: 600; }
+  .warning { color: #a60; }
+  code { font-size: 12px; }
+  .ok { color: #070; } .bad { color: #b00; }
+</style>
+</head>
+<body>
+<h1>Kill Switch</h1>
+<div class="sub">Live view of the gateway in front of four admissions agents. Everything here is also available through the MCP endpoint at <code>/mcp</code>.</div>
+<div id="health" class="sub">Loading…</div>
+<h2>Agents</h2>
+<div id="agents" class="grid"></div>
+<h2>Incidents and recovery receipts</h2>
+<div id="receipts">No incidents yet.</div>
+<h2>Open alerts</h2>
+<table><thead><tr><th>Time</th><th>Severity</th><th>Agent</th><th>What doesn't fit</th><th>Inputs that led to it</th></tr></thead><tbody id="alerts"></tbody></table>
+<h2>Held refunds and emails</h2>
+<table><thead><tr><th>Action</th><th>Agent</th><th>What</th><th>Seconds left</th><th>Held by an alert?</th></tr></thead><tbody id="held"></tbody></table>
+<h2>Changes through the gateway (latest 40)</h2>
+<table><thead><tr><th>Action</th><th>Agent / task</th><th>Tool</th><th>Status</th><th>Change</th><th>Inputs read before acting</th></tr></thead><tbody id="actions"></tbody></table>
+<script>
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const t = ts => new Date(ts * 1000).toLocaleTimeString();
+async function tick() {
+  let s;
+  try { s = await (await fetch("/api/state")).json(); } catch (e) { document.getElementById("health").textContent = "Can't reach the gateway: " + e; return; }
+  const h = s.health;
+  document.getElementById("health").textContent =
+    `${h.open_alerts} open alerts · ${h.open_incidents.length} open incidents · ${h.held_actions} held · ` +
+    `${h.data.refunds_paid} refunds paid · ${h.data.emails_sent} emails sent · running jobs: ${h.running_jobs.join(", ") || "none"}`;
+  document.getElementById("agents").innerHTML = s.agents.map(a =>
+    `<div class="card ${a.status === "quarantined" ? "q" : ""}"><b>${esc(a.agent)}</b> · ${esc(a.status)}<br>
+     <small>${esc(a.job)}</small><br><small>${a.changes} changes · ${a.open_alerts} open alerts</small>
+     ${a.quarantine_reason ? `<br><small class="critical">${esc(a.quarantine_reason)}</small>` : ""}</div>`).join("");
+  document.getElementById("alerts").innerHTML = s.alerts.filter(a => a.status === "open").reverse().map(a =>
+    `<tr><td>${t(a.ts)}</td><td class="${a.severity}">${a.severity}</td><td>${esc(a.agent)}</td><td>${esc(a.message)}</td><td>${esc(a.sources.join(", "))}</td></tr>`).join("") || `<tr><td colspan="5">None</td></tr>`;
+  document.getElementById("held").innerHTML = s.held.map(a =>
+    `<tr><td>${a.id}</td><td>${esc(a.agent)}</td><td>${esc(a.tool)} ${esc(JSON.stringify(a.args))}</td><td>${a.seconds_left}</td><td>${a.blocked_by_alert ? "yes" : "no"}</td></tr>`).join("") || `<tr><td colspan="5">None</td></tr>`;
+  document.getElementById("actions").innerHTML = s.actions.slice().reverse().map(a =>
+    `<tr><td>${a.id}</td><td>${esc(a.agent)} / ${a.task_id}</td><td>${esc(a.tool)}</td><td>${esc(a.status)}</td>
+     <td><code>${esc(a.resource || "")} ${esc(Object.entries(a.changes || {}).map(([k,v]) => `${k}: ${JSON.stringify(v.before)} → ${JSON.stringify(v.after)}`).join("; "))}</code>${a.error ? `<br><small>${esc(a.error)}</small>` : ""}</td>
+     <td><code>${esc((a.inputs || []).slice(-4).join(" "))}</code></td></tr>`).join("");
+  document.getElementById("receipts").innerHTML = s.receipts.slice().reverse().map(r => {
+    const sw = r.stopwatch;
+    return `<div class="card"><b>${r.incident}</b> · ${esc(r.status)} · agent <b>${esc(r.which_agent)}</b>
+      ${r.which_inputs.length ? `· inputs ${esc(r.which_inputs.join(", "))}` : ""}<br>
+      Identify ${sw.time_to_identify_s ?? "-"}s · contain ${sw.time_to_contain_s ?? "-"}s · recover ${sw.time_to_recover_s ?? "-"}s
+      <br><small>${esc(r.what_happened.join(" | "))}</small>
+      ${r.checks.length ? "<ul>" + r.checks.map(c => `<li class="${c.ok ? "ok" : "bad"}">${c.ok ? "✓" : "✗"} ${esc(c.check)}</li>`).join("") + "</ul>" : ""}</div>`;
+  }).join("") || "No incidents yet.";
+}
+tick(); setInterval(tick, 1000);
+</script>
+</body>
+</html>

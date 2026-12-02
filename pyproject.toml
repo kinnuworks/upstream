@@ -1,0 +1,23 @@
+[project]
+name = "killswitch"
+version = "0.1.0"
+description = "A gateway that traces, quarantines and selectively undoes damage in a network of AI agents"
+authors = [
+    { name = "Dhiraj", email = "171866562+kinnuworks@users.noreply.github.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "anthropic>=2.16.0",
+    "mcp>=2.3.0",
+    "starlette>=1.10.0",
+    "uvicorn>=0.55.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
