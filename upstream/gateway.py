@@ -691,7 +691,8 @@ class Gateway:
             if cur.get(f) != val:
                 changed.append(f"{res}.{f}")
         checks.append({"check": "healthy work outside the blast radius is unchanged",
-                       "ok": not changed, "detail": changed or f"{len(healthy_before)} healthy field values kept"})
+                       "ok": not changed, "detail": changed or (f"all {len(healthy_before)} healthy field values outside the damage are unchanged"
+                                                         if healthy_before else "no other agent had changed any record, so there was nothing else to protect")})
         leaked = [a["id"] for a in self.actions if a["id"] in rep["cancelled_held"] and a["status"] == "executed"]
         checks.append({"check": "no cancelled refund or email left the system",
                        "ok": not leaked, "detail": leaked or f"{len(rep['cancelled_held'])} held actions cancelled"})
