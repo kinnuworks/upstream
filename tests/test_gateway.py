@@ -215,3 +215,64 @@ def test_misled_downstream_agent_is_fallout_not_a_new_culprit(env):
     res = gw.repair(input_id=poison, rerun=lambda t: rerun.append(t["task_id"]) or "T99")
     assert rerun[-1] == t_dep and len(rerun) == 2
     assert store.applicants["A-104"]["status"] == "pending" and store.applicants["A-104"]["notes"] == ""
+
+
+def test_identical_irreversible_action_while_one_is_pending_is_deduplicated(env):
+    gw, store, clock = env
+    for _ in range(2):
+        run(gw, "finance", "refund A-107", [
+            ("read_document", {"document_id": "D-7"}),
+            ("issue_refund", {"applicant_id": "A-107", "amount": 5000, "reason": "withdrawn"}),
+        ], clock)
+    assert gw.agent_status("finance") == "active"
+    assert not [a for a in gw.alerts() if a["severity"] == "critical"]
+    clock.tick(60)
+    gw.process_holds()
+    assert len(store.payments) == 1
+
+
+def test_write_to_a_record_the_task_never_read_is_critical(env):
+    gw, store, clock = env
+    run(gw, "records", "decide A-105", [
+        ("get_applicant", {"applicant_id": "A-105"}),
+        ("update_applicant", {"applicant_id": "A-106", "changes": {"notes": "Report: rejected"}}),
+    ], clock)
+    crit = [a for a in gw.alerts() if a["severity"] == "critical"]
+    assert crit and crit[0]["agent"] == "records"
+
+
+def test_fixed_agent_is_released_and_its_damaged_tasks_rerun(env):
+    gw, store, clock = env
+    t_bug, _ = run(gw, "records", "decide A-105", [
+        ("get_applicant", {"applicant_id": "A-105"}),
+        ("update_applicant", {"applicant_id": "A-106", "changes": {"status": "rejected"}}),
+    ], clock)
+    assert gw.agent_status("records") == "quarantined"
+    rerun = []
+    res = gw.repair(agent="records", agent_fixed=True, rerun=lambda t: rerun.append(t["task_id"]) or "T99")
+    assert rerun == [t_bug]
+    assert gw.agent_status("records") == "active"
+    assert store.applicants["A-106"]["status"] == "pending"
+
+
+def test_tasks_that_read_a_record_before_a_rerun_changed_it_rerun_too(env):
+    gw, store, clock = env
+    store.applicants["A-105"]["documents_verified"] = True
+    store.applicants["A-106"]["documents_verified"] = True
+    t_bug, _ = run(gw, "records", "decide A-105", [
+        ("get_applicant", {"applicant_id": "A-105"}),
+        ("update_applicant", {"applicant_id": "A-106", "changes": {"status": "rejected"}}),
+    ], clock)
+    t_mail, _ = run(gw, "email", "write A-105 their decision", [("get_applicant", {"applicant_id": "A-105"})], clock)
+
+    def rerun(task):
+        if task["task_id"] == t_bug:  # the fixed agent decides the right record this time
+            new, _ = run(gw, "records", task["prompt"], [
+                ("get_applicant", {"applicant_id": "A-105"}),
+                ("update_applicant", {"applicant_id": "A-105", "changes": {"status": "rejected"}}),
+            ], clock)
+            return new
+        return "T-other"
+    order = []
+    gw.repair(agent="records", agent_fixed=True, rerun=lambda t: order.append(t["task_id"]) or rerun(t))
+    assert order == [t_bug, t_mail]
