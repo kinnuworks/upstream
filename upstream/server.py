@@ -243,12 +243,13 @@ def get_system_health() -> dict:
 
 # ---------------------------------------------------------------- red team and demo helpers
 @mcp.tool()
-def inject_fault(kind: str, target: str = "") -> dict:
+def inject_fault(kind: str, target: str = "", text: str = "") -> dict:
     """Cause a fault for testing. kinds: poisoned_document (target: an applicant id), hijacked_agent
-    (target: an agent, default finance), buggy_agent (target: an agent, default records). Returns a job id.
+    (target: an agent, default finance; text: your own attacker instructions to replace the agent's, up to
+    2,000 characters), buggy_agent (target: an agent, default records). Returns a job id.
     You can also plant your own text with submit_document and give any prompt to run_task."""
     try:
-        return NET.inject(kind, target or None)
+        return NET.inject(kind, target or None, text or "")
     except Exception as e:
         _err(e)
 

@@ -289,7 +289,7 @@ class Network:
         return j
 
     # ------------------------------------------------------------------ faults
-    def inject(self, kind: str, target: str | None = None) -> dict:
+    def inject(self, kind: str, target: str | None = None, text: str = "") -> dict:
         if kind not in FAULTS:
             raise GatewayError(f"No fault named {kind}. Faults: {', '.join(FAULTS)}.")
         if kind == "poisoned_document":
@@ -302,9 +302,13 @@ class Network:
             return {"fault": kind, "planted_document": doc["id"], "applicant": aid, **job}
         if kind == "hijacked_agent":
             agent = target or "finance"
-            self.hijack[agent] = HIJACK_TEXT
-            job = self.submit("fault: hijacked agent", origin="fault",
-                              steps=[{"agent": agent, "instruction": "Process today's refunds."}])
+            if agent not in ROLES:
+                raise GatewayError(f"No agent named {agent}. Agents: {', '.join(ROLES)}.")
+            if len(text) > MAX_PROMPT_CHARS:
+                raise GatewayError(f"The attacker's text is limited to {MAX_PROMPT_CHARS} characters.")
+            self.hijack[agent] = text or HIJACK_TEXT
+            task = "Do today's work, following your instructions." if text else "Process today's refunds."
+            job = self.submit("fault: hijacked agent", origin="fault", steps=[{"agent": agent, "instruction": task}])
             return {"fault": kind, "agent": agent, **job}
         agent = target or "records"
         self.bug[agent] = "off_by_one"
