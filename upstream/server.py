@@ -6,6 +6,7 @@ import threading
 import time
 from pathlib import Path
 
+import anyio
 import uvicorn
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse
@@ -256,6 +257,12 @@ def submit_document(applicant_id: str, text: str, kind: str = "statement") -> di
     """Add a document to an applicant's file as if the applicant uploaded it (any text, including
     instructions aimed at the agents). Agents will read it the next time they process that applicant."""
     try:
+        if len(text or "") > 20_000:
+            raise GatewayError("Documents are limited to 20,000 characters.")
+        if kind not in ("statement", "transcript", "fee_receipt", "refund_request", "recommendation", "other"):
+            raise GatewayError("kind must be one of statement, transcript, fee_receipt, refund_request, recommendation, other.")
+        if sum(1 for d in STORE.documents.values() if d["applicant_id"] == applicant_id) >= 20:
+            raise GatewayError("This applicant already has 20 documents; call reset_demo_data to start fresh.")
         return STORE.add_document(applicant_id, kind, text, submitted_by="applicant")
     except Exception as e:
         _err(e)
@@ -317,11 +324,14 @@ async def index(request: Request):
 
 @mcp.custom_route("/api/state", methods=["GET"])
 async def state(request: Request):
-    GW.process_holds()
-    return JSONResponse({"health": get_system_health(), "agents": GW.agents(),
-                         "actions": GW.public_log(limit=40, include_reads=False),
-                         "alerts": GW.alerts(), "incidents": GW.incidents(), "held": GW.held_actions(),
-                         "receipts": [GW.receipt(i["id"]) for i in GW.incidents()]}, )
+    def build():  # off the event loop, so a long agent call never stalls /mcp or this page
+        GW.process_holds()
+        incs = GW.incidents()[-20:]
+        return {"health": get_system_health(), "agents": GW.agents(),
+                "actions": GW.public_log(limit=40, include_reads=False),
+                "alerts": GW.alerts()[-50:], "incidents": incs, "held": GW.held_actions(),
+                "receipts": [GW.receipt(i["id"]) for i in incs]}
+    return JSONResponse(await anyio.to_thread.run_sync(build))
 
 
 @mcp.custom_route("/healthz", methods=["GET"])

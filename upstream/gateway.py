@@ -146,6 +146,9 @@ class Gateway:
             except AppError as e:
                 self._record(agent, task_id, tool, args, "error", now, error=str(e))
                 raise GatewayError(str(e))
+            except (TypeError, ValueError, AttributeError) as e:  # malformed arguments: a plain error, never a crash
+                self._record(agent, task_id, tool, args, "error", now, error=f"bad arguments: {e}")
+                raise GatewayError(f"The arguments for {tool} are malformed: {str(e)[:160]}")
 
     # ------------------------------------------------------------------ reads
     def _read(self, agent, task_id, tool, args, now):
@@ -190,7 +193,10 @@ class Gateway:
     # ------------------------------------------------------------------ reversible writes
     def _write(self, agent, task_id, tool, args, now):
         aid = args.get("applicant_id", "")
-        changes = dict(args.get("changes") or {})
+        raw = args.get("changes")
+        if not isinstance(raw, dict) or not all(isinstance(v, (str, int, float, bool)) for v in raw.values()):
+            raise TypeError("changes must be an object of field: value, for example {\"status\": \"admitted\"}")
+        changes = {k: (v[:500] if isinstance(v, str) else v) for k, v in raw.items()}
         res = f"applicant:{aid}"
         before_row = self.store.get_applicant(aid)
         after_row = self.store.update_applicant(aid, changes)

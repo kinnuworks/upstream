@@ -23,6 +23,7 @@ MAX_TURNS = 10
 PRICE_IN, PRICE_OUT = float(os.environ.get("PRICE_IN_PER_M", "1.0")), float(os.environ.get("PRICE_OUT_PER_M", "5.0"))
 DAILY_BUDGET_USD = float(os.environ.get("DAILY_BUDGET_USD", "25"))
 MAX_JOBS_PER_HOUR = int(os.environ.get("MAX_JOBS_PER_HOUR", "120"))
+MAX_PROMPT_CHARS = 2000
 
 TOOLS = [
     {"name": "list_applicants", "description": "List applicants (id, name, program, score, status). Optional status filter.",
@@ -148,6 +149,10 @@ class Network:
             self.job_times.append(now)
 
     def _create(self, **kw):
+        with self.lock:  # checked on every model call, so queued work stops once the budget is spent
+            if self.spend["usd"] >= DAILY_BUDGET_USD:
+                raise BudgetError(f"Today's model budget (about ${DAILY_BUDGET_USD:.0f}) is used up, so agents "
+                                  f"can't run until tomorrow. Gateway tools (log, alerts, quarantine, rollback) still work.")
         if self.client is None:
             raise BudgetError("no client")
         r = self.client.messages.create(model=MODEL, **kw)
@@ -198,6 +203,8 @@ class Network:
         except anthropic.APIError as e:
             msg = getattr(e, "message", None) or str(e)
             summary, status = f"The model call failed: {e.__class__.__name__}: {msg[:200]}", "model error"
+        except Exception as e:  # anything else still ends the task, with the reason, never left "running"
+            summary, status = f"The agent stopped on an error: {e.__class__.__name__}: {str(e)[:200]}", "error"
         self.gw.end_task(tid, status, summary)
         return {"task_id": tid, "agent": agent, "instruction": instruction, "status": status, "summary": summary}
 
@@ -217,6 +224,8 @@ class Network:
                before=None) -> dict:
         if agent and agent not in ROLES:
             raise GatewayError(f"No agent named {agent}. Agents: {', '.join(ROLES)}.")
+        if len(prompt or "") > MAX_PROMPT_CHARS:
+            raise GatewayError(f"The task is {len(prompt)} characters; keep it under {MAX_PROMPT_CHARS}.")
         self._check_budget()
         jid = f"J{next(self._job_ids)}"
         job = {"job_id": jid, "prompt": prompt, "origin": origin, "status": "queued", "steps": [],
@@ -246,6 +255,10 @@ class Network:
                 "message": "Started. Check it with get_task_status; most tasks finish in 10 to 60 seconds."}
 
     def submit_repair(self, **target) -> dict:
+        with self.lock:  # one repair at a time: repairs re-run agents, so they count against the budget too
+            if any(j["origin"] == "repair" and j["status"] == "running" for j in self.jobs.values()):
+                raise GatewayError("A repair is already running; check get_task_status and try again when it ends.")
+        self._check_budget()
         jid = f"J{next(self._job_ids)}"
         job = {"job_id": jid, "prompt": f"repair {target}", "origin": "repair", "status": "running",
                "steps": [], "created_at": time.time(), "finished_at": None, "error": None}
