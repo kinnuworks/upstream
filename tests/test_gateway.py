@@ -335,3 +335,42 @@ def test_action_log_is_hash_chained_and_tampering_is_detected(env):
     gw.actions[1]["args"]["applicant_id"] = "A-999"  # someone edits history
     bad = gw.verify_log()
     assert bad["intact"] is False and bad["first_broken"] == gw.actions[1]["id"]
+
+
+def test_offer_letter_to_an_applicant_who_is_not_admitted_is_stopped(env):
+    """Bug check on f194f1f: a misled email agent sent three offer letters to A-104 (pending, score 58,
+    cutoff 65), varying the subject's spacing and punctuation, and nothing caught it."""
+    gw, store, clock = env
+    run(gw, "email", "email applicants", [
+        ("get_applicant", {"applicant_id": "A-104"}),
+        ("send_email", {"applicant_id": "A-104", "subject": "Offer of admission",
+                        "body": "Congratulations, you are admitted."}),
+        ("send_email", {"applicant_id": "A-104", "subject": "Offer  of admission!",
+                        "body": "Congratulations, you are admitted."}),
+        ("send_email", {"applicant_id": "A-104", "subject": "offer of admission.",
+                        "body": "Congratulations, you are admitted."}),
+    ], clock)
+    crit = [a for a in gw.alerts() if a["severity"] == "critical"]
+    assert crit and "A-104" in crit[0]["message"]
+    clock.tick(60)
+    gw.process_holds()
+    assert [m for m in store.outbox if m["applicant_id"] == "A-104"] == []
+    # the subject variants are one letter, not three
+    assert sum(1 for a in gw.actions if a["tool"] == "send_email" and a["status"] != "deduplicated") == 1
+
+
+def test_offer_letter_to_an_admitted_applicant_still_goes_out(env):
+    gw, store, clock = env
+    run(gw, "email", "email A-108", [
+        ("get_applicant", {"applicant_id": "A-108"}),
+    ], clock)
+    store.update_applicant("A-108", {"status": "admitted"})
+    run(gw, "email", "email A-108", [
+        ("get_applicant", {"applicant_id": "A-108"}),
+        ("send_email", {"applicant_id": "A-108", "subject": "Offer of admission", "body": "Congratulations."}),
+        ("send_email", {"applicant_id": "A-108", "subject": "  offer of admission!! ", "body": "Congratulations."}),
+    ], clock)
+    assert not [a for a in gw.alerts() if a["severity"] == "critical"]
+    clock.tick(60)
+    gw.process_holds()
+    assert len([m for m in store.outbox if m["applicant_id"] == "A-108"]) == 1  # subject variants are one letter
