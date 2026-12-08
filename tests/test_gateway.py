@@ -289,3 +289,14 @@ def test_receipt_checks_affected_records_against_a_clean_run_s_rules(env):
     # break the record the way the poison wanted and the same check must fail
     store.applicants["A-104"]["status"] = "admitted"
     assert not gw._rule_check(["applicant:A-104"])["ok"]
+
+
+def test_rollback_of_a_quarantined_agent_with_no_alert_uses_its_recent_tasks(env):
+    gw, store, clock = env
+    gw.auto_contain = False
+    t, _ = run(gw, "records", "x", [("get_applicant", {"applicant_id": "A-102"}),
+                                    ("update_applicant", {"applicant_id": "A-102", "changes": {"score": 99}})], clock)
+    gw.alerts_.clear()
+    gw.quarantine_agent("records", "manual")
+    gw.repair(agent="records", rerun=lambda x: None)
+    assert store.applicants["A-102"]["score"] == 64
