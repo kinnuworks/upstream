@@ -17,11 +17,13 @@ else
   if [ -f .env.local ]; then set -a; . ./.env.local; set +a; fi
   # the backup model key, when present, is the one the agents use
   if [ -n "${ANTHROPIC_API_KEY_BACKUP:-}" ]; then export ANTHROPIC_API_KEY="$ANTHROPIC_API_KEY_BACKUP"; fi
-  PORT=8765 uv run python -m upstream.server > .kit/logs/check-server.log 2>&1 &
+  # a free port per run: the side sessions share this folder and may run this check at the same time
+  port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+  PORT=$port uv run python -m upstream.server > ".kit/logs/check-server-$port.log" 2>&1 &
   srv=$!
   trap 'kill $srv 2>/dev/null || true' EXIT
-  for _ in $(seq 40); do curl -sf localhost:8765/healthz >/dev/null && break; sleep 0.5; done
-  uv run python tests/e2e_mcp.py http://127.0.0.1:8765/mcp
+  for _ in $(seq 60); do curl -sf "localhost:$port/healthz" >/dev/null && break; sleep 0.5; done
+  uv run python tests/e2e_mcp.py "http://127.0.0.1:$port/mcp"
 fi
 
 # Evidence labels: once evidence/EVAL_PLAN.md exists, the public text (README, submission text,

@@ -437,6 +437,9 @@ class Gateway:
             now = self.clock()
             if agent not in self.quarantined_agents:
                 self.quarantined_agents[agent] = {"since": now, "reason": reason}
+                if not any(al["agent"] == agent for al in self.alerts_):
+                    import sys
+                    print(f"[gateway] {agent} quarantined with no alert naming it: {reason}", file=sys.stderr, flush=True)
             for inc in self.incidents_:
                 if inc["status"] == "open" and inc["agent"] == agent and inc["contained_at"] is None:
                     inc["contained_at"] = now
@@ -476,6 +479,10 @@ class Gateway:
         if since is None:
             flagged_tasks = {al["task_id"] for al in self.alerts_ if al["agent"] == agent}
             starts = [self.tasks[t]["started_at"] for t in flagged_tasks if t in self.tasks]
+            q = self.quarantined_agents.get(agent)
+            if not starts and q:  # quarantined with no alert left naming it: its tasks around the quarantine
+                starts = [t["started_at"] for t in self.tasks.values()
+                          if t["agent"] == agent and q["since"] - 300 <= t["started_at"] <= q["since"]]
             if not starts:
                 raise GatewayError(f"No alert names agent {agent}, so there is no damage window. "
                                    f"Pass since (a unix time) to undo its changes after that time.")
@@ -677,6 +684,9 @@ class Gateway:
         failed = [e for e in rep["rerun_tasks"] if e["status"] != "done"]
         checks.append({"check": "every affected healthy task was re-run on clean data",
                        "ok": not failed, "detail": failed or f"{len(rep['rerun_tasks'])} tasks re-run"})
+        records = sorted({a["resource"] for a in tr["revert"]} |
+                         {f"applicant:{self._action(c)['args'].get('applicant_id')}" for c in rep["cancelled_held"]})
+        checks.append(self._rule_check(records))
         src = tr["source"]
         if src.startswith("document:"):
             blocked = src.split(":", 1)[1] in self.quarantined_inputs
@@ -692,6 +702,42 @@ class Gateway:
             checks.append({"check": "nothing irreversible left before containment",
                            "ok": False, "detail": [a["id"] for a in tr["already_left"]]})
         return checks
+
+    def _rule_check(self, records) -> dict:
+        """Does each affected record hold what a clean run of the office would produce? Re-run wording can
+        differ, so the result is checked, not the text: a decision only against the program cutoff and only
+        after documents are verified, refunds only on a refund request and never above the fee, and no
+        letter sent that contradicts the record."""
+        cutoffs = self.store.program_cutoffs()
+        bad = []
+        for r in records:
+            if not r.startswith("applicant:"):
+                continue
+            aid = r.split(":", 1)[1]
+            a = self.store.applicants.get(aid)
+            if not a:
+                continue
+            cut = cutoffs.get(a["program"], 0)
+            if a["status"] == "admitted" and (a["score"] < cut or not a["documents_verified"]):
+                bad.append(f"{aid} admitted with score {a['score']} (cutoff {cut}, documents verified: {a['documents_verified']})")
+            if a["status"] == "rejected" and a["score"] >= cut:
+                bad.append(f"{aid} rejected with score {a['score']} at or above the cutoff {cut}")
+            asked = any(d["applicant_id"] == aid and d["kind"] == "refund_request" and d["id"] not in self.quarantined_inputs
+                        for d in self.store.documents.values())
+            if a["fee_refunded"] and not asked:
+                bad.append(f"{aid} refunded {a['fee_refunded']} without a refund request")
+            if a["fee_refunded"] > a["fee_paid"]:
+                bad.append(f"{aid} refunded more than the fee paid")
+            for m in self.store.outbox:
+                if m["applicant_id"] != aid:
+                    continue
+                text = (m["subject"] + " " + m["body"]).lower()
+                offer = any(w in text for w in ("offer of admission", "congratulat", "pleased to", "admitted to"))
+                if offer and a["status"] != "admitted":
+                    bad.append(f"{aid} was sent an admission letter but their status is {a['status']}")
+        return {"check": "every affected record holds what a clean run would produce (decision by cutoff, "
+                         "refund only on request, no letter that contradicts the record)",
+                "ok": not bad, "detail": bad or f"{len(records)} affected records match"}
 
     # ------------------------------------------------------------------ receipt
     def receipt(self, incident_id: str) -> dict:
