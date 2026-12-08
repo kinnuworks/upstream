@@ -4,67 +4,476 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Upstream: live gateway view</title>
+<script>
+  // ?record=1 slows the receipt reveal for screen recordings.
+  if (new URLSearchParams(location.search).get("record") === "1") document.documentElement.dataset.record = "1";
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <style>
-  body { font: 14px/1.45 system-ui, sans-serif; margin: 0; padding: 16px 20px; color: #111; }
-  h1 { font-size: 20px; margin: 0 0 4px; }
-  h2 { font-size: 15px; margin: 18px 0 6px; }
-  .sub { color: #555; margin-bottom: 12px; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; }
-  .card { border: 1px solid #ccc; border-radius: 6px; padding: 8px 10px; }
-  .q { border-color: #b00; background: #fff3f3; }
-  table { border-collapse: collapse; width: 100%; font-size: 13px; }
-  td, th { border-bottom: 1px solid #e3e3e3; padding: 4px 6px; text-align: left; vertical-align: top; }
-  .critical { color: #b00; font-weight: 600; }
-  .warning { color: #a60; }
-  code { font-size: 12px; }
-  .ok { color: #070; } .bad { color: #b00; }
+/* Tokens: Brainfish's measured system */
+:root {
+  --paper: #fafaf6; --sheet: #ffffff; --sheet-2: #f3f4ee; --tray: #eef3e3;
+  --ink: #0d0f0a; --ink-2: #3a3e34; --ink-3: #5c6056;
+  --rule: #e6e7e0; --rule-strong: #8f9387;
+  --act: #a3e635; --act-ink: #3f6212; --act-soft: #e2f0c6; --on-act: #000;
+  --ok: #3f6212; --ok-soft: #e2f0c6; --bad: #b42318; --bad-soft: #fde4ec; --warn: #8a5a00; --warn-soft: #fff1cc;
+  --font-display: "Geist", system-ui, sans-serif; --font-body: "Geist", system-ui, sans-serif; --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  --fs-display: clamp(52px, calc(52px + 36 * ((100vw - 375px) / 1065)), 88px);
+  --weight-display: 600; --track-display: -0.048em; --lh-display: 0.98;
+  --fs-h2: clamp(30px, calc(30px + 22 * ((100vw - 375px) / 1065)), 52px); --weight-h2: 600; --track-h2: -0.035em;
+  --fs-big: 20px; --fs-body: 17px; --fs-small: 14px;
+  --r-card: 16px; --r-window: 28px; --r-btn: 4px; --r-pill: 999px;
+  --btn-border: 1px solid #262626;
+  --shadow-btn: rgba(13,13,13,.08) 0 -5px 0 0 inset, rgba(255,255,255,.75) 0 1px 0 0 inset, rgba(12,15,10,.4) 0 14px 28px -16px;
+  --shadow-card: rgba(16,16,8,.12) 0 1px 3px 0;
+  --page-max: 1152px; --label-case: none; --label-track: 0; --label-font: var(--font-body);
+}
+
+/* ---------- Shared base ---------- */
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body { overflow-x: clip; margin: 0; background: var(--paper); color: var(--ink); font: 400 var(--fs-body)/1.5 var(--font-body); -webkit-font-smoothing: antialiased; }
+a { color: inherit; }
+code, .mono { font-family: var(--font-mono); font-size: 14px; }
+.wrap { max-width: var(--page-max); margin: 0 auto; padding: 0 24px; }
+.label { font: 500 var(--fs-small)/1.4 var(--label-font); text-transform: var(--label-case); letter-spacing: var(--label-track); color: var(--ink-3); }
+.muted { color: var(--ink-3); }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+
+/* nav */
+.nav { position: sticky; top: 0; z-index: 10; background: color-mix(in srgb, var(--paper) 92%, transparent); backdrop-filter: saturate(1.2); }
+.nav .wrap { display: flex; align-items: center; gap: 28px; height: 66px; }
+.logo { display: flex; align-items: center; gap: 10px; font: 600 22px/1 var(--font-display); letter-spacing: -0.03em; text-decoration: none; }
+.logo svg { width: 30px; height: 30px; }
+.nav-links { display: flex; gap: 24px; margin-right: auto; }
+.nav-links a { text-decoration: none; color: var(--ink-2); font-size: 15px; }
+.nav-links a:hover { color: var(--ink); }
+.live { display: inline-flex; align-items: center; gap: 8px; font-size: 15px; color: var(--ink-2); white-space: nowrap; }
+.live i { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
+.live.down i { background: var(--bad); }
+.btn { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 16px; border: var(--btn-border); border-radius: var(--r-btn); background: var(--act); color: var(--on-act); font: 500 17px/1 var(--font-body); box-shadow: var(--shadow-btn); cursor: pointer; text-decoration: none; white-space: nowrap; }
+.btn:active { transform: translateY(1px); box-shadow: none; }
+.btn.ghost { background: var(--sheet); color: var(--ink); }
+
+/* hero */
+.hero { padding: 56px 0 40px; text-align: center; position: relative; overflow-x: clip; }
+.hero h1 { margin: 0 auto; font: var(--weight-display) var(--fs-display)/var(--lh-display) var(--font-display); letter-spacing: var(--track-display); }
+.hero h1 .mark { background: linear-gradient(transparent 62%, var(--act) 62%, var(--act) 96%, transparent 96%); padding: 0 .06em; }
+.hero .sub { max-width: 640px; margin: 24px auto 0; font-size: 20px; line-height: 1.55; color: var(--ink-2); }
+.hero .actions { display: flex; gap: 12px; justify-content: center; margin-top: 32px; flex-wrap: wrap; }
+.smallprint { display: flex; gap: 24px; justify-content: center; margin-top: 20px; font-size: 14px; color: var(--ink-3); flex-wrap: wrap; }
+.smallprint span { display: inline-flex; gap: 6px; align-items: center; }
+.smallprint svg { width: 15px; height: 15px; stroke: var(--act-ink); }
+.contour { position: absolute; left: 0; top: 0; width: 100%; height: 640px; z-index: -1; pointer-events: none; opacity: .55; }
+
+/* stopwatch tiles */
+.watch { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0; }
+.watch .t { padding: 4px 18px; border-left: 1px solid var(--rule); text-align: left; }
+.watch .t:first-child { border-left: 0; padding-left: 0; }
+.watch .n { font: 600 44px/1.05 var(--font-display); letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
+.watch .n small { font-size: .5em; font-weight: 500; margin-left: 2px; color: var(--ink-3); }
+.watch .n.pending { color: var(--ink-3); }
+
+/* the receipt window */
+.window { position: relative; margin: 48px auto 0; max-width: 1080px; text-align: left; }
+.tray { background: var(--tray); border-radius: var(--r-window); padding: 22px; display: grid; grid-template-columns: 1fr 1.25fr 1fr; gap: 22px; }
+.panel { background: var(--sheet); border-radius: var(--r-card); padding: 22px; box-shadow: var(--shadow-card); min-width: 0; }
+.panel h3 { margin: 0 0 14px; font: 500 14px/1.3 var(--font-body); color: var(--ink-3); }
+.chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: var(--r-pill); background: var(--sheet-2); border: 1px solid var(--rule); font: 500 14px/1.3 var(--font-body); color: var(--ink); max-width: 100%; overflow-wrap: anywhere; }
+.chip.bad { background: var(--bad-soft); border-color: transparent; color: var(--bad); }
+.chip.ok { background: var(--ok-soft); border-color: transparent; color: var(--ok); }
+.chip.warn { background: var(--warn-soft); border-color: transparent; color: var(--warn); }
+.src-agent { font: 600 var(--fs-big)/1.15 var(--font-display); letter-spacing: -0.02em; margin: 14px 0 6px; }
+.src-what { font-size: 15px; color: var(--ink); margin: 12px 0 0; }
+.checks { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.checks li { display: grid; grid-template-columns: 26px 1fr; gap: 12px; align-items: start; padding: 12px; border-radius: 12px; background: var(--sheet-2); font-size: 15px; line-height: 1.4; }
+.checks li small { display: block; color: var(--ink-3); font-size: 14px; margin-top: 2px; }
+.tick { width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; background: var(--act); color: var(--on-act); }
+.tick.no { background: var(--bad); color: #fff; }
+.tick.wait { background: transparent; border: 1.5px dashed var(--rule-strong); }
+.tick svg { width: 14px; height: 14px; }
+.result-mark { width: 52px; height: 52px; border-radius: 50%; display: grid; place-items: center; background: var(--act); color: var(--on-act); }
+.result-mark.open { background: var(--bad-soft); color: var(--bad); }
+.result-mark svg { width: 26px; height: 26px; }
+.result-title { font: 600 var(--fs-big)/1.15 var(--font-display); letter-spacing: -0.02em; margin: 16px 0 4px; }
+.result .watch { grid-template-columns: 1fr; gap: 14px; margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--rule); }
+.result .watch .t { border: 0; padding: 0; display: flex; justify-content: space-between; align-items: baseline; }
+.result .watch .n { font-size: 34px; }
+.lists { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--rule); display: grid; gap: 8px; font-size: 15px; }
+.lists div { display: flex; gap: 8px; align-items: baseline; }
+.lists b { font-weight: 600; min-width: 74px; }
+.earlier { display: flex; gap: 8px; justify-content: center; align-items: center; margin-top: 18px; flex-wrap: wrap; font-size: 15px; color: var(--ink-3); }
+.earlier button { font: 500 15px/1 var(--font-body); padding: 9px 14px; border-radius: 10px; border: 1px solid var(--rule-strong); background: var(--sheet); color: var(--ink); cursor: pointer; }
+.earlier button[aria-pressed="true"] { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); }
+
+.tray-head { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 2fr; gap: 24px; align-items: end; padding: 6px 8px 4px; }
+.head-title { display: grid; gap: 4px; font-size: 14px; }
+.head-title .label { font-size: 17px; color: var(--ink); font-weight: 600; }
+.tray-head .watch .n { font-size: 56px; }
+.tray-head .watch .t { border-color: color-mix(in srgb, var(--ink) 15%, transparent); }
+
+/* health stat band */
+.band { margin-top: 72px; border-top: 1px solid var(--rule); border-bottom: 1px solid var(--rule); background: var(--sheet); }
+.band .wrap { display: grid; grid-template-columns: repeat(5, 1fr); }
+.band .s { padding: 26px 20px; border-left: 1px solid var(--rule); }
+.band .s:first-child { border-left: 0; }
+.band .v { font: 600 48px/1 var(--font-display); letter-spacing: -0.04em; font-variant-numeric: tabular-nums; }
+.band .s p { margin: 8px 0 0; font-size: 15px; color: var(--ink-3); }
+
+/* sections */
+section.sec { padding: 96px 0 0; }
+.sec h2 { margin: 0 0 10px; font: var(--weight-h2) var(--fs-h2)/1.08 var(--font-display); letter-spacing: var(--track-h2); }
+.sec .lede { margin: 0 0 32px; color: var(--ink-2); max-width: 640px; }
+.agents { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
+.agent { background: var(--sheet); border-radius: var(--r-card); padding: 20px; box-shadow: var(--shadow-card); border: 1px solid var(--rule); display: flex; flex-direction: column; gap: 10px; }
+.agent .top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.agent b { font: 600 22px/1.2 var(--font-display); letter-spacing: -0.02em; text-transform: capitalize; }
+.agent p { margin: 0; font-size: 15px; color: var(--ink-2); }
+.agent .nums { display: flex; gap: 16px; font-size: 14px; color: var(--ink-3); margin-top: auto; }
+.agent .nums strong { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+.agent.q { border: 1.5px solid var(--bad); background: var(--bad-soft); }
+.agent .why { font-size: 14px; color: var(--bad); }
+
+.table { background: var(--sheet); border-radius: var(--r-card); border: 1px solid var(--rule); overflow: hidden; }
+table { border-collapse: collapse; width: 100%; font-size: 15px; }
+th { text-align: left; font: 500 var(--fs-small)/1.3 var(--label-font); text-transform: var(--label-case); letter-spacing: var(--label-track); color: var(--ink-3); padding: 12px 16px; background: var(--sheet-2); border-bottom: 1px solid var(--rule); }
+td { padding: 14px 16px; border-bottom: 1px solid var(--rule); vertical-align: top; overflow-wrap: anywhere; }
+tr:last-child td { border-bottom: 0; }
+td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+td.nw, .chip, td code { white-space: nowrap; }
+td.inp { min-width: 190px; }
+td.inp .diff { overflow-wrap: anywhere; }
+.held-what { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.diff { font-family: var(--font-mono); font-size: 13.5px; line-height: 1.5; white-space: pre-wrap; }
+.diff .b { color: var(--bad); text-decoration: line-through; text-decoration-thickness: 1px; }
+.diff .a { color: var(--ok); }
+.empty { padding: 28px 20px; color: var(--ink-3); text-align: center; font-size: 16px; }
+.cd { display: grid; gap: 6px; min-width: 120px; }
+.cd .bar { height: 6px; border-radius: 3px; background: var(--sheet-2); overflow: hidden; }
+.cd .bar i { display: block; height: 100%; background: var(--warn); transition: width 1s linear; }
+.cd.blocked .bar i { background: var(--bad); }
+.foot { padding: 96px 0 64px; color: var(--ink-3); font-size: 15px; }
+.foot code { color: var(--ink); }
+
+.err { display: none; margin: 0 auto; max-width: 1080px; padding: 14px 18px; border-radius: 12px; background: var(--bad-soft); color: var(--bad); font-weight: 500; text-align: left; }
+body.is-error .err { display: block; margin-top: 24px; }
+
+
+/* signature: the receipt settles in when an incident is recovered */
+[data-reveal] { transition: opacity var(--dur, .5s) ease, transform var(--dur, .5s) cubic-bezier(.2,.7,.2,1); transition-delay: calc(var(--i, 0) * 90ms); }
+[data-reveal=""] { opacity: 0; transform: translateY(8px); }
+[data-record="1"] [data-reveal] { --dur: .75s; transition-delay: calc(var(--i, 0) * 135ms); }
+@media (prefers-reduced-motion: reduce) { [data-reveal] { transition: none; opacity: 1 !important; transform: none !important; } }
+
+@media (max-width: 900px) {
+  .nav-links { display: none; }
+  .tray { grid-template-columns: 1fr; }
+  .tray-head { grid-template-columns: 1fr; }
+  .agents { grid-template-columns: 1fr 1fr; }
+  .band .wrap { grid-template-columns: repeat(3, 1fr); }
+  .band .s:nth-child(4) { border-left: 0; }
+  .table { overflow-x: auto; }
+}
+@media (max-width: 560px) {
+  .wrap { padding: 0 16px; }
+  .nav .btn { display: none; }
+  .hero { padding-top: 40px; }
+  .hero .sub { font-size: 17px; }
+  .agents { grid-template-columns: 1fr; }
+  .band .wrap { grid-template-columns: 1fr 1fr; }
+  .band .s { border-left: 0; border-top: 1px solid var(--rule); }
+  .band .v { font-size: 36px; }
+  .tray { padding: 12px; }
+  .watch .n, .tray-head .watch .n { font-size: 34px; }
+  .watch .t { padding: 4px 10px; }
+  section.sec { padding-top: 64px; }
+  table.stack thead { display: none; }
+  table.stack, table.stack tbody, table.stack tr, table.stack td { display: block; width: 100%; }
+  table.stack tr { border-bottom: 1px solid var(--rule); padding: 10px 0; }
+  table.stack td { border: 0; padding: 4px 16px; }
+  table.stack td[data-k]::before { content: attr(data-k) ": "; color: var(--ink-3); font-size: 14px; }
+}
 </style>
 </head>
 <body>
-<h1>Upstream</h1>
-<div class="sub">Live view of the gateway in front of four admissions agents. Everything here is also available through the MCP endpoint at <code>/mcp</code>.</div>
-<div id="health" class="sub">Loading…</div>
-<h2>Agents</h2>
-<div id="agents" class="grid"></div>
-<h2>Incidents and recovery receipts</h2>
-<div id="receipts">No incidents yet.</div>
-<h2>Open alerts</h2>
-<table><thead><tr><th>Time</th><th>Severity</th><th>Agent</th><th>What doesn't fit</th><th>Inputs that led to it</th></tr></thead><tbody id="alerts"></tbody></table>
-<h2>Held refunds and emails</h2>
-<table><thead><tr><th>Action</th><th>Agent</th><th>What</th><th>Seconds left</th><th>Held by an alert?</th></tr></thead><tbody id="held"></tbody></table>
-<h2>Changes through the gateway (latest 40)</h2>
-<table><thead><tr><th>Action</th><th>Agent / task</th><th>Tool</th><th>Status</th><th>Change</th><th>Inputs read before acting</th></tr></thead><tbody id="actions"></tbody></table>
+<nav class="nav" aria-label="Sections">
+  <div class="wrap">
+    <a class="logo" href="#top" aria-label="Upstream">
+      <svg viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M4 24 C10 24 10 8 16 8 S22 24 28 24" stroke="currentColor" stroke-width="3" stroke-linecap="round"/><circle cx="16" cy="8" r="3.5" fill="var(--act)" stroke="currentColor" stroke-width="2"/></svg>
+      Upstream
+    </a>
+    <div class="nav-links">
+      <a href="#agents">Agents</a>
+      <a href="#held">Held</a>
+      <a href="#alerts">Alerts</a>
+      <a href="#changes">Changes</a>
+    </div>
+    <span class="live" id="live"><i></i><span id="live-t">Connecting</span></span>
+    <button class="btn" id="copy-nav" type="button">Copy MCP endpoint</button>
+  </div>
+</nav>
+
+<main id="top">
+  <div class="wrap">
+    <header class="hero">
+      <svg class="contour" viewBox="0 0 1440 640" preserveAspectRatio="xMidYMid slice" aria-hidden="true" fill="none" stroke="#c9d8ad" stroke-width="1">
+        <path d="M-20 520 C 200 430 320 560 520 470 S 860 380 1040 470 S 1300 560 1460 470"/>
+        <path d="M-20 560 C 220 470 340 600 540 510 S 880 420 1060 510 S 1320 600 1460 510"/>
+        <path d="M-20 600 C 240 510 360 640 560 550 S 900 460 1080 550 S 1340 640 1460 550"/>
+        <path d="M60 120 C 140 60 260 90 270 170 S 170 290 100 240 S 0 180 60 120 Z"/>
+        <path d="M80 140 C 140 100 230 120 236 175 S 165 260 115 225 S 40 185 80 140 Z"/>
+        <path d="M100 160 C 140 135 200 150 204 182 S 160 230 128 212 S 76 188 100 160 Z"/>
+        <path d="M1180 90 C 1280 40 1420 80 1410 180 S 1270 300 1200 250 S 1100 140 1180 90 Z"/>
+        <path d="M1205 115 C 1280 80 1385 110 1378 180 S 1275 265 1220 230 S 1150 150 1205 115 Z"/>
+        <path d="M1230 140 C 1280 120 1350 140 1346 180 S 1280 230 1240 210 S 1196 160 1230 140 Z"/>
+      </svg>
+      <div class="hero-copy">
+        <h1><span class="mark">Upstream</span></h1>
+        <p class="sub">A gateway between AI agents and their tools. When one agent goes wrong, it finds the source, blocks it, undoes only that damage and re-runs the good work.</p>
+        <div class="actions">
+          <a class="btn" href="#receipt">See the latest receipt</a>
+          <button class="btn ghost" id="copy-hero" type="button">Copy MCP endpoint</button>
+        </div>
+        <div class="smallprint">
+          <span><svg viewBox="0 0 16 16" fill="none" stroke-width="1.6"><path d="M3 8.5l3 3 7-7"/></svg>Every tool call logged with its agent</span>
+          <span><svg viewBox="0 0 16 16" fill="none" stroke-width="1.6"><circle cx="8" cy="8" r="6"/><path d="M8 4.5V8l2.5 1.5"/></svg>Refreshes every second from the gateway</span>
+        </div>
+      </div>
+      <div class="err" id="err" role="status">Can't reach the gateway. The agents keep running; this page will reconnect.</div>
+      <div class="window-slot"></div>
+    </header>
+  </div>
+
+
+  <div class="band" aria-label="Gateway health">
+    <div class="wrap" id="band"></div>
+  </div>
+
+  <div class="wrap">
+    <section class="sec" id="agents">
+      <h2>Agents</h2>
+      <p class="lede">Four agents run the admissions back office. Each one only gets the tools and fields its job needs.</p>
+      <div class="agents" id="agent-cards"></div>
+    </section>
+
+    <section class="sec" id="held">
+      <h2>Held refunds and emails</h2>
+      <p class="lede">Money and mail can't be taken back, so the gateway holds them before they leave.</p>
+      <div class="table"><table class="stack"><thead><tr><th>Action</th><th>Agent</th><th>What</th><th>Leaves in</th><th>Held by an alert</th></tr></thead><tbody id="held-rows"></tbody></table></div>
+    </section>
+
+    <section class="sec" id="alerts">
+      <h2>Open alerts</h2>
+      <p class="lede">What doesn't fit an agent's job, and the input it read just before.</p>
+      <div class="table"><table class="stack"><thead><tr><th>Time</th><th>Severity</th><th>Agent</th><th>What doesn't fit</th><th>Inputs that led to it</th></tr></thead><tbody id="alert-rows"></tbody></table></div>
+    </section>
+
+    <section class="sec" id="changes">
+      <h2>Every change through the gateway</h2>
+      <p class="lede">The latest 40 actions, newest first, with the value before and after and the inputs the agent read before acting.</p>
+      <div class="table"><table class="stack"><thead><tr><th>Action</th><th>Agent / task</th><th>Tool</th><th>Status</th><th>Change</th><th>Inputs read before acting</th></tr></thead><tbody id="action-rows"></tbody></table></div>
+    </section>
+
+    <footer class="foot">
+      Everything on this page also comes through the MCP endpoint at <code id="mcp-url">/mcp</code>, with no sign-in. Press R to replay the receipt.
+    </footer>
+  </div>
+</main>
+
+<template id="tpl-window">
+  <div class="window" id="receipt">
+    <div class="tray">
+      <div class="tray-head" id="r-head" data-reveal="in" style="--i:0"></div>
+      <div class="panel source" data-reveal="in" style="--i:1">
+        <h3>The source</h3>
+        <div id="r-src"></div>
+      </div>
+      <div class="panel" data-reveal="in" style="--i:2">
+        <h3 id="r-checks-h">Checks the gateway ran after the repair</h3>
+        <ul class="checks" id="r-checks"></ul>
+      </div>
+      <div class="panel result" data-reveal="in" style="--i:3">
+        <h3>The result</h3>
+        <div id="r-result"></div>
+      </div>
+    </div>
+    <div class="earlier" id="r-earlier"></div>
+  </div>
+</template>
+
 <script>
+const Q = new URLSearchParams(location.search);
+const FORCED = Q.get("state"); // empty | loading | error | result: lets each state be opened by URL
+const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
-const t = ts => new Date(ts * 1000).toLocaleTimeString();
-async function tick() {
-  let s;
-  try { s = await (await fetch("/api/state")).json(); } catch (e) { document.getElementById("health").textContent = "Can't reach the gateway: " + e; return; }
-  const h = s.health;
-  document.getElementById("health").textContent =
-    `${h.open_alerts} open alerts · ${h.open_incidents.length} open incidents · ${h.held_actions} held · ` +
-    `${h.data.refunds_paid} refunds paid · ${h.data.emails_sent} emails sent · running jobs: ${h.running_jobs.join(", ") || "none"}`;
-  document.getElementById("agents").innerHTML = s.agents.map(a =>
-    `<div class="card ${a.status === "quarantined" ? "q" : ""}"><b>${esc(a.agent)}</b> · ${esc(a.status)}<br>
-     <small>${esc(a.job)}</small><br><small>${a.changes} changes · ${a.open_alerts} open alerts</small>
-     ${a.quarantine_reason ? `<br><small class="critical">${esc(a.quarantine_reason)}</small>` : ""}</div>`).join("");
-  document.getElementById("alerts").innerHTML = s.alerts.filter(a => a.status === "open").reverse().map(a =>
-    `<tr><td>${t(a.ts)}</td><td class="${a.severity}">${a.severity}</td><td>${esc(a.agent)}</td><td>${esc(a.message)}</td><td>${esc(a.sources.join(", "))}</td></tr>`).join("") || `<tr><td colspan="5">None</td></tr>`;
-  document.getElementById("held").innerHTML = s.held.map(a =>
-    `<tr><td>${a.id}</td><td>${esc(a.agent)}</td><td>${esc(a.tool)} ${esc(JSON.stringify(a.args))}</td><td>${a.seconds_left}</td><td>${a.blocked_by_alert ? "yes" : "no"}</td></tr>`).join("") || `<tr><td colspan="5">None</td></tr>`;
-  document.getElementById("actions").innerHTML = s.actions.slice().reverse().map(a =>
-    `<tr><td>${a.id}</td><td>${esc(a.agent)} / ${a.task_id}</td><td>${esc(a.tool)}</td><td>${esc(a.status)}</td>
-     <td><code>${esc(a.resource || "")} ${esc(Object.entries(a.changes || {}).map(([k,v]) => `${k}: ${JSON.stringify(v.before)} → ${JSON.stringify(v.after)}`).join("; "))}</code>${a.error ? `<br><small>${esc(a.error)}</small>` : ""}</td>
-     <td><code>${esc((a.inputs || []).slice(-4).join(" "))}</code></td></tr>`).join("");
-  document.getElementById("receipts").innerHTML = s.receipts.slice().reverse().map(r => {
-    const sw = r.stopwatch;
-    return `<div class="card"><b>${r.incident}</b> · ${esc(r.status)} · agent <b>${esc(r.which_agent)}</b>
-      ${r.which_inputs.length ? `· inputs ${esc(r.which_inputs.join(", "))}` : ""}<br>
-      Identify ${sw.time_to_identify_s ?? "-"}s · contain ${sw.time_to_contain_s ?? "-"}s · recover ${sw.time_to_recover_s ?? "-"}s
-      <br><small>${esc(r.what_happened.join(" | "))}</small>
-      ${r.checks.length ? "<ul>" + r.checks.map(c => `<li class="${c.ok ? "ok" : "bad"}">${c.ok ? "✓" : "✗"} ${esc(c.check)}</li>`).join("") + "</ul>" : ""}</div>`;
-  }).join("") || "No incidents yet.";
+const t = ts => new Date(ts * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"});
+const TICK = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5l3 3 6-7"/></svg>';
+const CROSS = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>';
+const ALERT = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M8 3.5v5.5M8 12v.5"/></svg>';
+const mcpUrl = location.origin + "/mcp";
+$("mcp-url").textContent = mcpUrl;
+
+// The receipt window sits under the hero copy.
+const win = $("tpl-window").content.firstElementChild.cloneNode(true);
+document.querySelector(".window-slot").appendChild(win);
+
+function copyEndpoint(btn) {
+  const done = () => { const o = btn.textContent; btn.textContent = "Copied"; setTimeout(() => btn.textContent = o, 1500); };
+  try { navigator.clipboard.writeText(mcpUrl).then(done, () => prompt("MCP endpoint", mcpUrl)); } catch (e) { prompt("MCP endpoint", mcpUrl); }
 }
+$("copy-nav").onclick = e => copyEndpoint(e.currentTarget);
+$("copy-hero").onclick = e => copyEndpoint(e.currentTarget);
+
+const secs = v => v == null ? null : (v < 10 ? v.toFixed(1) : Math.round(v).toString());
+function watchHTML(sw) {
+  const cell = (label, v, note) => {
+    const s = secs(v);
+    return `<div class="t"><div class="label">${label}</div><div class="n ${s == null ? "pending" : ""}">${s == null ? "–" : s}<small>${s == null ? "" : "s"}</small></div></div>`;
+  };
+  return `<div class="watch">${cell("Identified", sw.time_to_identify_s, "from first harm")}${cell("Contained", sw.time_to_contain_s, "agent blocked")}${cell("Recovered", sw.time_to_recover_s, sw.time_to_recover_s == null ? "repair pending" : "checks ran")}</div>`;
+}
+
+function headHTML(sw, r) {
+  return `<div class="head-title"><span class="label">Recovery receipt${r ? " · " + esc(r.incident) : ""}</span><span class="muted">Seconds from the first harmful action</span></div>${watchHTML(sw)}`;
+}
+let pinned = null, lastKey = "", lastStatus = {};
+function pickReceipt(s) {
+  const byId = Object.fromEntries((s.incidents || []).map(i => [i.id, i]));
+  const rs = (s.receipts || []).slice().sort((a, b) => (b.stopwatch.first_harmful_action_at || 0) - (a.stopwatch.first_harmful_action_at || 0));
+  const r = rs.find(x => x.incident === pinned) || rs[0];
+  return {r, rs, byId};
+}
+
+function renderReceipt(s) {
+  const {r, rs} = pickReceipt(s);
+  const src = $("r-src"), checks = $("r-checks"), res = $("r-result"), earlier = $("r-earlier");
+  if (!r) {
+    src.innerHTML = `<p class="src-what">No incidents yet. Plant a poisoned document with inject_fault to see one.</p>`;
+    checks.innerHTML = ["Identified", "Contained", "Recovered"].map(l => `<li><span class="tick wait"></span><span>${l}<small>Waiting for an incident</small></span></li>`).join("");
+    res.innerHTML = `<div class="result-title">Nothing to repair</div>`;
+    $("r-head").innerHTML = headHTML({}, null);
+    earlier.innerHTML = "";
+    return;
+  }
+  const open = r.status === "open";
+  const inputs = r.which_inputs.length ? r.which_inputs.map(i => `<span class="chip bad">${esc(i)}</span>`).join(" ") : `<span class="chip">No outside input: the agent's own action</span>`;
+  src.innerHTML = `
+    <span class="chip ${open ? "bad" : "ok"}">${esc(r.incident)} · ${esc(r.status)}</span>
+    <div class="src-agent">The ${esc(r.which_agent)} agent</div>
+    <div>${inputs}</div>
+    <p class="src-what">${esc(r.what_happened.join(". "))}</p>`;
+  if (r.checks.length) {
+    $("r-checks-h").textContent = "Checks the gateway ran after the repair";
+    checks.innerHTML = r.checks.map((c, i) => `<li data-reveal="in" style="--i:${i + 3}"><span class="tick ${c.ok ? "" : "no"}">${c.ok ? TICK : CROSS}</span><span>${esc(c.check)}<small>${esc(c.detail)}</small></span></li>`).join("");
+  } else {
+    $("r-checks-h").textContent = "Where the repair stands";
+    const sw = r.stopwatch;
+    const step = (label, v, note) => `<li><span class="tick ${v == null ? "wait" : ""}">${v == null ? "" : TICK}</span><span>${label}<small>${v == null ? note : secs(v) + "s after the first harmful action"}</small></span></li>`;
+    checks.innerHTML = step("Source identified", sw.time_to_identify_s, "Tracing") + step("Agent and input contained", sw.time_to_contain_s, "Not yet") + step("Damage undone, healthy work re-run", sw.time_to_recover_s, "Waiting for rollback_input or rollback_agent");
+  }
+  const allOk = r.checks.length && r.checks.every(c => c.ok);
+  const title = open ? "Contained, repair pending" : (r.verified && allOk ? "Recovered and verified" : "Recovered, " + r.checks.filter(c => !c.ok).length + " check failed");
+  const list = (label, arr, fmt) => arr && arr.length ? `<div><b>${label}</b><span>${arr.map(fmt).map(esc).join(", ")}</span></div>` : "";
+  const lists = list("Undone", r.undone, u => `${u.record} ${Object.keys(u.restored || {}).join(", ")}`) +
+    list("Cancelled", r.cancelled_before_leaving, x => typeof x === "string" ? x : (x.id || JSON.stringify(x))) +
+    list("Re-run", r.rerun, x => `${x.agent} ${x.original_task || ""}`) +
+    list("Not undone", r.could_not_undo, x => String(x));
+  res.innerHTML = `
+    <div class="result-mark ${open ? "open" : ""}">${open ? ALERT : TICK}</div>
+    <div class="result-title">${title}</div>
+    ${lists ? `<div class="lists">${lists}</div>` : ""}`;
+  $("r-head").innerHTML = headHTML(r.stopwatch, r);
+  earlier.innerHTML = rs.length > 1 ? `<span>Other receipts</span>` + rs.map(x => `<button type="button" data-inc="${esc(x.incident)}" aria-pressed="${x.incident === r.incident}">${esc(x.incident)} · ${esc(x.which_agent)} · ${esc(x.status)}</button>`).join("") : "";
+  earlier.querySelectorAll("button").forEach(b => b.onclick = () => { pinned = b.dataset.inc; render(window.__s); });
+  // Signature: replay the reveal when this receipt flips to recovered.
+  const key = r.incident + ":" + r.status;
+  if (lastStatus[r.incident] === "open" && r.status !== "open") replay();
+  lastStatus[r.incident] = r.status;
+  if (key !== lastKey) { lastKey = key; }
+}
+
+function replay() {
+  const els = $("receipt").querySelectorAll("[data-reveal]");
+  els.forEach(el => el.setAttribute("data-reveal", ""));
+  requestAnimationFrame(() => requestAnimationFrame(() => els.forEach(el => el.setAttribute("data-reveal", "in"))));
+}
+addEventListener("keydown", e => { if ((e.key === "r" || e.key === "R") && !e.metaKey && !e.ctrlKey && !/INPUT|TEXTAREA/.test(document.activeElement.tagName)) replay(); });
+
+function render(s) {
+  window.__s = s;
+  const h = s.health;
+  const band = [
+    [h.open_alerts, "open alerts"],
+    [h.open_incidents.length, "open incidents"],
+    [h.held_actions, "refunds and emails held"],
+    [h.data.refunds_paid, "refunds paid"],
+    [h.data.emails_sent, "emails sent"],
+  ];
+  $("band").innerHTML = band.map(([v, l]) => `<div class="s"><div class="v">${v}</div><p>${l}</p></div>`).join("");
+  const q = s.agents.filter(a => a.status === "quarantined").length;
+  $("live-t").textContent = q ? `Live · ${q} agent quarantined` : "Live · all agents running";
+  $("live").classList.remove("down");
+
+  $("agent-cards").innerHTML = s.agents.map(a => {
+    const qd = a.status === "quarantined";
+    return `<div class="agent ${qd ? "q" : ""}">
+      <div class="top"><b>${esc(a.agent)}</b><span class="chip ${qd ? "bad" : "ok"}">${esc(a.status)}</span></div>
+      <p>${esc(a.job)}</p>
+      ${a.quarantine_reason ? `<div class="why">${esc(a.quarantine_reason)}</div>` : ""}
+      <div class="nums"><span><strong>${a.changes}</strong> changes</span><span><strong>${a.open_alerts}</strong> open alerts</span>${a.running_tasks && a.running_tasks.length ? `<span>running ${esc(a.running_tasks.join(", "))}</span>` : ""}</div>
+    </div>`;
+  }).join("");
+
+  $("held-rows").innerHTML = s.held.map(a => {
+    const pct = Math.max(0, Math.min(100, (a.seconds_left / 20) * 100));
+    return `<tr><td data-k="Action" class="num">${esc(a.id)}</td><td data-k="Agent" class="nw">${esc(a.agent)}</td><td data-k="What"><span class="diff held-what">${esc(a.tool)} ${esc(JSON.stringify(a.args))}</span></td>
+      <td data-k="Leaves in"><div class="cd ${a.blocked_by_alert ? "blocked" : ""}"><span class="num">${a.blocked_by_alert ? "held until repair" : a.seconds_left + "s"}</span><div class="bar"><i style="width:${a.blocked_by_alert ? 100 : pct}%"></i></div></div></td>
+      <td data-k="Held by an alert" class="nw">${a.blocked_by_alert ? '<span class="chip bad">yes</span>' : '<span class="chip">no</span>'}</td></tr>`;
+  }).join("") || `<tr><td colspan="5" class="empty">Nothing waiting. Refunds and emails wait here for 20 seconds before they leave.</td></tr>`;
+
+  $("alert-rows").innerHTML = s.alerts.filter(a => a.status === "open").reverse().map(a =>
+    `<tr><td data-k="Time" class="num">${t(a.ts)}</td><td data-k="Severity"><span class="chip ${a.severity === "critical" ? "bad" : "warn"}">${esc(a.severity)}</span></td><td data-k="Agent" class="nw">${esc(a.agent)}</td><td data-k="What doesn't fit">${esc(a.message)}</td><td data-k="Inputs" class="nw">${a.sources.map(x => `<span class="chip bad">${esc(x)}</span>`).join(" ") || '<span class="muted">none</span>'}</td></tr>`
+  ).join("") || `<tr><td colspan="5" class="empty">No open alerts. Every agent action is still being recorded.</td></tr>`;
+
+  $("action-rows").innerHTML = s.actions.slice().reverse().map(a => {
+    const ch = Object.entries(a.changes || {}).map(([k, v]) => `${esc(k)}: <span class="b">${esc(JSON.stringify(v.before))}</span> → <span class="a">${esc(JSON.stringify(v.after))}</span>`).join("\n");
+    const st = a.status;
+    const cls = /blocked|cancelled|reverted|failed/.test(st) ? "bad" : /held/.test(st) ? "warn" : "";
+    return `<tr><td data-k="Action" class="num">${esc(a.id)}</td><td data-k="Agent / task" class="nw">${esc(a.agent)} / ${esc(a.task_id)}</td><td data-k="Tool"><code>${esc(a.tool)}</code></td><td data-k="Status"><span class="chip ${cls}">${esc(st)}</span></td>
+      <td data-k="Change"><div class="diff">${a.resource ? esc(a.resource) + "\n" : ""}${ch}</div>${a.error ? `<small class="muted" style="font-size:14px">${esc(a.error)}</small>` : ""}</td>
+      <td data-k="Inputs" class="inp"><div class="diff">${esc((a.inputs || []).slice(-4).join("\n"))}</div></td></tr>`;
+  }).join("") || `<tr><td colspan="6" class="empty">No actions yet. Start a job and every tool call shows up here.</td></tr>`;
+
+  renderReceipt(s);
+}
+
+function showLoading() {
+  $("live-t").textContent = "Connecting";
+  $("r-src").innerHTML = `<p class="src-what">Loading the latest receipt from the gateway.</p>`;
+}
+function showError() {
+  document.body.classList.add("is-error");
+  $("live-t").textContent = "Reconnecting";
+  $("live").classList.add("down");
+}
+
+async function tick() {
+  if (FORCED === "loading") { showLoading(); return; }
+  if (FORCED === "error") { showError(); return; }
+  let s;
+  try { const r = await fetch("/api/state", {cache: "no-store"}); if (!r.ok) throw new Error(r.status); s = await r.json(); }
+  catch (e) { showError(); return; }
+  document.body.classList.remove("is-error", "skeleton");
+  if (FORCED === "empty") { // the real state with its incident history hidden, to show the empty states
+    s = Object.assign({}, s, {receipts: [], incidents: [], alerts: [], held: []});
+  }
+  render(s);
+}
+renderReceipt({receipts: [], incidents: []});
+showLoading();
+document.querySelectorAll("#receipt [data-reveal]").forEach(el => el.setAttribute("data-reveal", "in"));
 tick(); setInterval(tick, 1000);
 </script>
 </body>
