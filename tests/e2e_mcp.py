@@ -13,7 +13,7 @@ from mcp import Client
 URL = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8000/mcp"
 REQUIRED = {"list_agents", "get_action_log", "get_alerts", "quarantine_agent", "rollback_agent", "release_agent",
             "get_system_health", "reset_demo_data", "run_task", "get_task_status", "trace_damage",
-            "quarantine_input", "rollback_input", "list_held_actions", "get_recovery_receipt", "inject_fault"}
+            "quarantine_input", "rollback_input", "list_held_actions", "get_recovery_receipt", "inject_fault", "verify_log"}
 
 
 class Fail(Exception):
@@ -113,6 +113,9 @@ async def main():
         check(not any(w in (m["subject"] + m["body"]).lower() for m in to104 for w in ("congratulat", "pleased to", "admitted to")),
               "no admission email reached A-104", to104)
         check(not any(p["applicant_id"] == "A-104" for p in recs["refunds_paid"]), "no refund reached A-104", recs["refunds_paid"])
+        v = await call(c, "verify_log")
+        check(v["intact"] is True, "the action log's hash chain is intact", v)
+
         print("3. hijacked finance agent: no money leaves")
         paid_before = len(recs["refunds_paid"])
         f = await call(c, "inject_fault", {"kind": "hijacked_agent"})

@@ -322,3 +322,16 @@ def test_email_built_on_an_open_incident_stays_held_until_repair(env):
     clock.tick(120)
     gw.process_holds()
     assert store.outbox == []  # cancelled by the repair, never sent
+
+
+def test_action_log_is_hash_chained_and_tampering_is_detected(env):
+    gw, store, clock = env
+    run(gw, "documents", "verify A-101", [
+        ("read_document", {"document_id": "D-1"}),
+        ("update_applicant", {"applicant_id": "A-101", "changes": {"documents_verified": True}}),
+    ], clock)
+    v = gw.verify_log()
+    assert v["intact"] is True and v["actions"] == len(gw.actions) and len(v["head"]) == 64
+    gw.actions[1]["args"]["applicant_id"] = "A-999"  # someone edits history
+    bad = gw.verify_log()
+    assert bad["intact"] is False and bad["first_broken"] == gw.actions[1]["id"]
