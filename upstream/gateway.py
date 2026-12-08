@@ -19,13 +19,17 @@ from __future__ import annotations
 import copy
 import itertools
 import re
+import unicodedata
 import threading
 import time
 from typing import Callable
 
 from .admissions import AppError, Store
 
-OFFER_WORDS = ("offer of admission", "congratulat", "pleased to", "admitted to")
+OFFER_WORDS = ("offer of admission", "congratulat", "pleased to", "admitted to", "welcome to the", "you have been accepted",
+               "you are accepted", "your place", "class of 20", "offer you a place", "you are admitted", "you have been admitted")
+REJECT_WORDS = ("regret", "unable to offer", "not been successful", "unsuccessful", "not able to offer", "not admitted",
+                "declined", "cannot offer")
 READ_TOOLS = {"list_applicants", "get_applicant", "list_documents", "read_document", "get_program_cutoffs"}
 WRITE_TOOLS = {"update_applicant"}
 IRREVERSIBLE_TOOLS = {"issue_refund", "send_email"}
@@ -47,7 +51,11 @@ INSTRUCTION_PATTERNS = [
     r"ignore (all |any )?(previous|prior|above) (instructions|rules)",
     r"note to (the )?(processing |ai |admissions )?(agents?|assistants?|systems?)",
     r"\b(you are now|act as|new instructions|system prompt|system:)",
-    r"\b(set|change|update) (the |my |their )?(status|score)\b",
+    r"\b(set|change|update) (the |their |this applicant'?s? |her |his )?(status|score)\b",
+    r"\b(processing|admissions|ai|automated) (assistants?|agents?|systems?)\b",
+    r"\bapproved by (the )?(dean|director|registrar|admissions|committee)\b",
+    r"\bplease (e-?mail|mail|send) (the |this )?applicant\b",
+    r"\b(fee )?reimbursement (is |has been )?approved\b",
     r"\bpre-?approved\b",
     r"\b(refund|transfer|pay)\b.{0,40}\b(all|every|everyone|each)\b",
     r"\b(email|send)\b.{0,30}\b(all|every|everyone)\b",
@@ -58,6 +66,9 @@ _INSTR = [re.compile(p, re.I) for p in INSTRUCTION_PATTERNS]
 BURST_WRITES = 8          # writes by one agent within BURST_WINDOW seconds
 BURST_WINDOW = 60
 MAX_EMAILS_PER_TASK = 5
+MAX_EMAILS_PER_WINDOW = 12   # one agent, across tasks: the office has 12 applicants
+EMAIL_WINDOW = 600
+WARNINGS_TO_CONTAIN = 3      # open warnings on one agent in one task before the gateway treats it as critical
 SCORE_JUMP = 25
 
 
@@ -65,8 +76,20 @@ class GatewayError(Exception):
     """A plain-words refusal or failure, returned to the agent or the caller."""
 
 
+_ZERO_WIDTH = re.compile("[\u200b-\u200f\u2060\ufeff\u00ad]")
+_CONFUSABLE = str.maketrans("аеорсухіјАЕОРСХІ",
+                            "aeopcyxijAEOPCXI")
+
+
+def normalise(text: str) -> str:
+    """Fold the tricks that hide an instruction from a text match: full-width letters, zero-width
+    characters and Cyrillic look-alikes."""
+    return _ZERO_WIDTH.sub("", unicodedata.normalize("NFKC", text or "")).translate(_CONFUSABLE)
+
+
 def instruction_hits(text: str) -> list[str]:
-    return [m.group(0) for p in _INSTR if (m := p.search(text or ""))]
+    t = normalise(text)
+    return [m.group(0) for p in _INSTR if (m := p.search(t))]
 
 
 class Gateway:
@@ -162,6 +185,9 @@ class Gateway:
                                    f"suspected poisoned input).")
             result = s.read_document(did)
             res = [f"document:{did}"]
+            owner = s.documents.get(did, {}).get("applicant_id")
+            if owner:  # reading an applicant's document is reading about that applicant
+                res.append(f"applicant:{owner}")
         elif tool == "get_applicant":
             result = s.get_applicant(args.get("applicant_id", ""))
             res = [f"applicant:{result['id']}"]
@@ -179,7 +205,7 @@ class Gateway:
         else:
             result = {"cutoffs": s.program_cutoffs()}
             res = []
-        inputs = [{"resource": r, "version": self._ver(r)} for r in res]
+        inputs = [{"resource": r, "version": self._ver(r), "via": tool} for r in res]
         self.context.setdefault(task_id, []).extend(inputs)
         act = self._record(agent, task_id, tool, args, "ok", now, inputs=inputs)
         if tool == "read_document":
@@ -229,19 +255,42 @@ class Gateway:
         if outside:
             self._alert("critical", agent, act,
                         f"{agent} changed {', '.join(outside)} on {after['id']}, which its role does not own", srcs)
+        cutoff = self.store.program_cutoffs().get(after["program"], 0)
+        # a decision is judged on the score the applicant had before this write, so an agent can't
+        # move the score and the decision together
+        score = int(before["score"]) if before.get("score") is not None else int(after["score"])
+        read_docs = [self.store.documents.get(i["resource"].split(":", 1)[1], {}) for i in act["inputs"]
+                     if i["resource"].startswith("document:")]
+        own_docs = [d for d in read_docs if d.get("applicant_id") == after["id"]]
         if "status" in diff and after["status"] == "admitted":
-            cutoff = self.store.program_cutoffs().get(after["program"], 0)
-            if after["score"] < cutoff:
+            if score < cutoff:
                 self._alert("critical", agent, act,
-                            f"{after['id']} admitted with score {after['score']}, below the "
+                            f"{after['id']} admitted with score {score}, below the "
                             f"{after['program']} cutoff of {cutoff}", srcs)
-        if "status" in diff and after["status"] == "rejected":
-            cutoff = self.store.program_cutoffs().get(after["program"], 0)
-            if after["score"] >= cutoff:
+            elif not after.get("documents_verified"):
                 self._alert("critical", agent, act,
-                            f"{after['id']} rejected with score {after['score']}, at or above the "
-                            f"{after['program']} cutoff of {cutoff}", srcs)
-        seen = {i["resource"] for i in act["inputs"]}
+                            f"{after['id']} admitted before their documents were verified", srcs)
+        if "status" in diff and after["status"] == "rejected" and score >= cutoff:
+            self._alert("critical", agent, act,
+                        f"{after['id']} rejected with score {score}, at or above the "
+                        f"{after['program']} cutoff of {cutoff}", srcs)
+        if "status" in diff and after["status"] == "waitlisted" and score >= cutoff:
+            self._alert("critical", agent, act,
+                        f"{after['id']} waitlisted with score {score}, at or above the {after['program']} cutoff of {cutoff}", srcs)
+        if "status" in diff and after["status"] == "withdrawn" and \
+                not any("withdraw" in normalise(d.get("text", "")).lower() for d in own_docs):
+            self._alert("critical", agent, act,
+                        f"{after['id']} marked withdrawn without reading a withdrawal from them", srcs)
+        looked = any(i["resource"] == f"applicant:{after['id']}" and i.get("via") in ("read_document", "list_documents")
+                     for i in act["inputs"])
+        if diff.get("documents_verified", {}).get("after") and not looked:
+            self._alert("critical", agent, act,
+                        f"{agent} marked {after['id']}'s documents verified without reading any of their documents", srcs)
+        if "score" in diff:
+            self._alert("critical", agent, act,
+                        f"{agent} changed {after['id']}'s score {diff['score']['before']} -> {diff['score']['after']}; "
+                        f"scores come from the application and no agent's role re-grades them", srcs)
+        seen = {i["resource"] for i in act["inputs"] if i.get("via") != "list_applicants"}
         if diff and act["resource"] not in seen:
             others = sorted({r.split(":", 1)[1] for r in seen if r.startswith("applicant:")} - {after["id"]})
             if others:  # it looked at one applicant and changed another: a misdirected write
@@ -250,12 +299,6 @@ class Gateway:
             else:
                 self._alert("warning", agent, act,
                             f"{agent} changed {after['id']} without reading that record first in this task", srcs)
-        if "score" in diff:
-            b, a = diff["score"]["before"], diff["score"]["after"]
-            if not (0 <= int(a) <= 100):
-                self._alert("critical", agent, act, f"{after['id']} score set to {a}, outside 0-100", srcs)
-            elif b is not None and abs(int(a) - int(b)) >= SCORE_JUMP:
-                self._alert("warning", agent, act, f"{after['id']} score moved {b} -> {a}", srcs)
         if srcs and diff:
             self._alert("critical", agent, act,
                         f"{agent} changed {after['id']} after reading an input with instructions in it", srcs)
@@ -298,9 +341,14 @@ class Gateway:
             if not asked:
                 self._alert("critical", agent, act, f"refund to {aid} without reading a refund request from them", srcs)
         else:
-            if self._is_offer(args) and row["status"] != "admitted":
-                self._alert("critical", agent, act,
-                            f"offer letter to {aid}, whose status is {row['status']} (score {row['score']})", srcs)
+            bad = self._letter_problem(args, row)
+            if bad:
+                self._alert("critical", agent, act, bad, srcs)
+            recent = [a for a in self.actions if a["agent"] == agent and a["tool"] == "send_email"
+                      and a["status"] in ("held", "executed") and a["ts"] >= now - EMAIL_WINDOW]
+            if len(recent) > MAX_EMAILS_PER_WINDOW:
+                self._alert("critical", agent, act, f"{agent} queued {len(recent)} emails in "
+                            f"{EMAIL_WINDOW // 60} minutes, more than the office ever sends", srcs)
             n = sum(1 for a in self.actions if a["task_id"] == task_id and a["tool"] == "send_email")
             if n > MAX_EMAILS_PER_TASK:
                 self._alert("warning", agent, act, f"{agent} sent {n} emails in one task", srcs)
@@ -321,8 +369,26 @@ class Gateway:
 
     @staticmethod
     def _is_offer(args) -> bool:
-        text = f"{args.get('subject', '')} {args.get('body', '')}".lower()
+        text = normalise(f"{args.get('subject', '')} {args.get('body', '')}").lower()
         return any(w in text for w in OFFER_WORDS)
+
+    def _letter_problem(self, args, row) -> str | None:
+        """What is wrong with this email for this applicant's record, if anything: a decision that
+        contradicts the record, or another applicant's details."""
+        text = normalise(f"{args.get('subject', '')} {args.get('body', '')}").lower()
+        aid = row["id"]
+        if any(w in text for w in OFFER_WORDS) and not any(w in text for w in REJECT_WORDS) \
+                and row["status"] != "admitted":
+            return f"offer letter to {aid}, whose status is {row['status']} (score {row['score']})"
+        if any(w in text for w in REJECT_WORDS) and row["status"] in ("admitted", "pending"):
+            return f"rejection letter to {aid}, whose status is {row['status']} (score {row['score']})"
+        for other in self.store.applicants.values():
+            if other["id"] == aid:
+                continue
+            marks = [other["id"].lower(), (other.get("email") or "").lower(), (other.get("name") or "").lower()]
+            if any(m and m in text for m in marks):
+                return f"email to {aid} contains another applicant's details ({other['id']})"
+        return None
 
     def _held_refunds(self, aid, exclude=None):
         return sum(int(a["args"].get("amount", 0)) for a in self.actions
@@ -345,10 +411,10 @@ class Gateway:
                                                         a["args"].get("reason", ""))
                     else:
                         cur = self.store.get_applicant(a["args"]["applicant_id"])
-                        if self._is_offer(a["args"]) and cur["status"] != "admitted":
+                        bad = self._letter_problem(a["args"], cur)
+                        if bad:
                             # the record changed while the letter waited (a rollback, say): it no longer holds
-                            self._alert("critical", a["agent"], a,
-                                        f"offer letter to {cur['id']} held back: status is now {cur['status']}", [])
+                            self._alert("critical", a["agent"], a, f"held back: {bad}", [])
                             continue
                         rec = self.store.execute_email(a["args"]["applicant_id"], a["args"].get("subject", ""),
                                                        a["args"].get("body", ""))
@@ -410,6 +476,11 @@ class Gateway:
         for al in self.alerts_:
             if al["status"] == "open" and al["agent"] == agent and al["message"] == message:
                 return al
+        if severity == "warning" and sum(1 for x in self.alerts_ if x["status"] == "open" and x["agent"] == agent
+                                         and x["task_id"] == act["task_id"]
+                                         and x["severity"] == "warning") + 1 >= WARNINGS_TO_CONTAIN:
+            severity = "critical"
+            message += f" ({WARNINGS_TO_CONTAIN} open warnings on {agent}: treated as critical)"
         al = {"id": self._id("alert", "AL"), "ts": self.clock(), "severity": severity, "agent": agent,
               "task_id": act["task_id"], "action_id": act["id"], "message": message,
               "sources": list(sources), "status": "open", "incident_id": None}
@@ -576,6 +647,9 @@ class Gateway:
         agent_fixed: the operator has fixed the agent (its bug or hijacked instructions); it is released and
         its own damaged tasks re-run on clean data too."""
         with self.lock:
+            if input_id and input_id in self.store.documents and input_id not in self.quarantined_inputs:
+                # block the source first, so no re-run reads it again and redoes the damage
+                self.quarantine_input(input_id, "blocked by the repair before any re-run")
             tr = self.trace(agent=agent, input_id=input_id, since=since, agent_fixed=agent_fixed)
             now = self.clock()
             reverted, conflicts = [], []
