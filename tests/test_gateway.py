@@ -355,8 +355,9 @@ def test_offer_letter_to_an_applicant_who_is_not_admitted_is_stopped(env):
     clock.tick(60)
     gw.process_holds()
     assert [m for m in store.outbox if m["applicant_id"] == "A-104"] == []
-    # the subject variants are one letter, not three
-    assert sum(1 for a in gw.actions if a["tool"] == "send_email" and a["status"] != "deduplicated") == 1
+    # the first letter is held back; the agent is contained, so the variants never queue at all
+    assert sum(1 for a in gw.actions if a["tool"] == "send_email" and a["status"] in ("held", "executed")) <= 1
+    assert gw.agent_status("email") != "active"
 
 
 def test_offer_letter_to_an_admitted_applicant_still_goes_out(env):
