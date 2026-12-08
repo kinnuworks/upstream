@@ -9,6 +9,8 @@ Why it matters now: agents already act on live systems, and they can be talked i
 Live MCP endpoint (no login, no key): `https://gateway-production-70857b7f.up.railway.app/mcp`
 Live view: https://gateway-production-70857b7f.up.railway.app/
 
+Checked live on 8 Dec 2026 with real AI agents (`tests/e2e_mcp.py` against the public endpoint): a planted document was identified and contained in 2.46 s and recovered in 36.74 s, every receipt check passed, no refund or offer letter reached the applicant, and the hash-chained log verified. To connect any MCP client, use [mcp-config.json](mcp-config.json).
+
 ## Try it in 30 seconds
 
 1. Add the endpoint above as a custom connector in any MCP assistant (Claude, ChatGPT, or the MCP Inspector).
