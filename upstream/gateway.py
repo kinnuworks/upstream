@@ -345,6 +345,14 @@ class Gateway:
         srcs = {i["resource"] for i in a["inputs"]}
         if any(r.split(":", 1)[1] in self.quarantined_inputs for r in srcs if r.startswith("document:")):
             return True
+        # while an incident is open, anything built on its agent's changes waits for the repair to settle it
+        open_agents = {i["agent"] for i in self.incidents_ if i["status"] == "open"}
+        if open_agents:
+            for i in a["inputs"]:
+                src = next((x for x in self.actions if x["kind"] == "write" and x["resource"] == i["resource"]
+                            and x["version_after"] == i["version"]), None)
+                if src and src["agent"] in open_agents and src["status"] == "ok":
+                    return True
         return False
 
     def held_actions(self) -> list[dict]:
