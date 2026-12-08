@@ -135,15 +135,19 @@ def quarantine_input(document_id: str, reason: str = "manual") -> dict:
 
 
 @mcp.tool()
-def rollback_agent(agent: str, since: float = 0) -> dict:
+def rollback_agent(agent: str, since: float = 0, agent_fixed: bool = False) -> dict:
     """Undo only this agent's damage: revert the record fields it changed (field by field, newest first),
     cancel its held refunds and emails, and re-run other agents' tasks that built on its changes.
-    Nothing else is touched. Returns a job id; the recovery receipt is ready when the job is done."""
+    Nothing else is touched. agent_fixed=true means its fault has been fixed (for an injected fault, the
+    gateway removes it): the agent is released and its own damaged tasks re-run on clean data too.
+    Returns a job id; the recovery receipt is ready when the job is done."""
     try:
         if agent not in ROLES:
             raise GatewayError(f"No agent named {agent}. Agents: {', '.join(ROLES)}.")
         GW.trace(agent=agent, since=since or None)  # fail fast with a plain error
-        j = NET.submit_repair(agent=agent, since=since or None)
+        if agent_fixed:
+            NET.clear_faults(agent)
+        j = NET.submit_repair(agent=agent, since=since or None, agent_fixed=agent_fixed)
         return {"job_id": j["job_id"], "status": j["status"],
                 "message": "Repair started. Check get_task_status, then get_recovery_receipt."}
     except Exception as e:

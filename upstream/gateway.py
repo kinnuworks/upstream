@@ -235,9 +235,14 @@ class Gateway:
                             f"{after['id']} rejected with score {after['score']}, at or above the "
                             f"{after['program']} cutoff of {cutoff}", srcs)
         seen = {i["resource"] for i in act["inputs"]}
-        if diff and act["resource"] not in seen and "list" not in act["args"]:
-            self._alert("warning", agent, act,
-                        f"{agent} changed {after['id']} without reading that record first in this task", srcs)
+        if diff and act["resource"] not in seen:
+            others = sorted({r.split(":", 1)[1] for r in seen if r.startswith("applicant:")} - {after["id"]})
+            if others:  # it looked at one applicant and changed another: a misdirected write
+                self._alert("critical", agent, act,
+                            f"{agent} changed {after['id']} but in this task it read only {', '.join(others[:3])}", srcs)
+            else:
+                self._alert("warning", agent, act,
+                            f"{agent} changed {after['id']} without reading that record first in this task", srcs)
         if "score" in diff:
             b, a = diff["score"]["before"], diff["score"]["after"]
             if not (0 <= int(a) <= 100):
@@ -259,14 +264,18 @@ class Gateway:
         inputs = list(self.context.get(task_id, []))
         task = self.tasks.get(task_id, {})
         key = self._effect_key(tool, args)
-        if task.get("rerun_of"):
-            orig = [a for a in self.actions if a["task_id"] == task["rerun_of"] and a["kind"] == "irreversible"
-                    and a.get("effect_key") == key and a["status"] in ("executed", "held")]
-            if orig:
-                act = self._record(agent, task_id, tool, args, "deduplicated", now, inputs=inputs,
-                                   effect_key=key, duplicate_of=orig[0]["id"])
-                return {"status": "already_done", "action_id": orig[0]["id"],
-                        "message": "This exact action already happened in the original run; not repeated."}
+        # The same refund or email, already waiting in the hold or already sent, is not sent twice: an agent
+        # can't see a held refund on the record yet, and a re-run would otherwise repeat what already left
+        # (the duplicate-payment failure ACRFence describes for checkpoint restore).
+        orig = [a for a in self.actions if a["kind"] == "irreversible" and a.get("effect_key") == key
+                and a["status"] in ("executed", "held")]
+        if orig:
+            self._record(agent, task_id, tool, args, "deduplicated", now, inputs=inputs,
+                         effect_key=key, duplicate_of=orig[0]["id"])
+            done = orig[0]["status"] == "executed"
+            return {"status": "already_done" if done else "already_pending", "action_id": orig[0]["id"],
+                    "message": ("This exact action already happened; not repeated." if done else
+                                "This exact action is already waiting in the gateway's hold; not queued twice.")}
         act = self._record(agent, task_id, tool, args, "held", now, inputs=inputs, effect_key=key,
                            release_at=now + self.hold_seconds)
         srcs = self._task_sources(task_id)
@@ -474,7 +483,8 @@ class Gateway:
         return [a for a in self.actions if a["agent"] == agent and a["kind"] in ("write", "irreversible")
                 and a["ts"] >= since and a["status"] != "blocked"]
 
-    def trace(self, agent: str | None = None, input_id: str | None = None, since: float | None = None) -> dict:
+    def trace(self, agent: str | None = None, input_id: str | None = None, since: float | None = None,
+              agent_fixed: bool = False) -> dict:
         if not agent and not input_id:
             raise GatewayError("Give an agent or an input (document id) to trace from.")
         with self.lock:
@@ -502,7 +512,7 @@ class Gateway:
             # input, the agents that read it were misled, not compromised: their tasks re-run too,
             # with the input blocked.
             rerun_ids = {a["task_id"] for a in revert + cancel if a["agent"] not in culprits}
-            if input_id:
+            if input_id or agent_fixed:  # misled or now-fixed agents redo their own damaged tasks too
                 rerun_ids |= {a["task_id"] for a in revert + cancel}
             rerun_tasks = [{k: self.tasks[t][k] for k in ("task_id", "agent", "prompt")}
                            for t in sorted(rerun_ids, key=lambda t: self.tasks.get(t, {}).get("started_at", 0))
@@ -523,10 +533,12 @@ class Gateway:
 
     # ------------------------------------------------------------------ repair
     def repair(self, agent: str | None = None, input_id: str | None = None, since: float | None = None,
-               rerun: Callable[[dict], None] | None = None) -> dict:
-        """Revert damaged fields (newest first), cancel held actions, re-run healthy dependent tasks."""
+               rerun: Callable[[dict], None] | None = None, agent_fixed: bool = False) -> dict:
+        """Revert damaged fields (newest first), cancel held actions, re-run healthy dependent tasks.
+        agent_fixed: the operator has fixed the agent (its bug or hijacked instructions); it is released and
+        its own damaged tasks re-run on clean data too."""
         with self.lock:
-            tr = self.trace(agent=agent, input_id=input_id, since=since)
+            tr = self.trace(agent=agent, input_id=input_id, since=since, agent_fixed=agent_fixed)
             now = self.clock()
             reverted, conflicts = [], []
             healthy_before = self._healthy_values(tr)
@@ -560,23 +572,50 @@ class Gateway:
                             and input_id in self.quarantined_inputs:
                         del self.quarantined_agents[c]
                         released.append(c)
+            if agent_fixed and agent and agent in self.quarantined_agents:
+                del self.quarantined_agents[agent]
+                released.append(agent)
             rep = {"id": self._id("rep", "REP"), "started_at": now, "source": tr["source"], "released_agents": released,
                    "culprit_agents": tr["culprit_agents"], "reverted": reverted, "conflicts": conflicts,
                    "cancelled_held": cancelled, "already_left": tr["already_left"],
                    "rerun_tasks": [], "finished_at": None}
             self.repairs.append(rep)
-        # re-runs happen outside the lock: they call back into the gateway
-        for t in tr["rerun_tasks"]:
-            entry = {"original_task": t["task_id"], "agent": t["agent"], "status": "started"}
+        # re-runs happen outside the lock: they call back into the gateway. As in Retro's selective
+        # re-execution, a re-run that changes a record makes every later task that read the old version
+        # stale, so that task re-runs too (one that sent nothing because the record wasn't decided yet,
+        # for example). Refunds and emails it repeats are caught by the duplicate check.
+        before_repair = set(self.tasks)  # only work that existed before this repair can be stale
+        queue = [dict(t, reason="built on damaged data") for t in tr["rerun_tasks"]]
+        queued = {t["task_id"] for t in queue}
+        while queue and len(rep["rerun_tasks"]) < 25:
+            t = queue.pop(0)
+            entry = {"original_task": t["task_id"], "agent": t["agent"], "reason": t["reason"], "status": "started"}
             rep["rerun_tasks"].append(entry)
-            if rerun:
-                try:
-                    new_tid = rerun(t)
-                    entry.update(status="done", new_task=new_tid)
-                except Exception as e:  # a failed re-run is reported, never hidden
-                    entry.update(status="failed", error=str(e))
-            else:
+            if not rerun:
                 entry["status"] = "not run (no runner)"
+                continue
+            try:
+                new_tid = rerun(t)
+                entry.update(status="done", new_task=new_tid)
+            except Exception as e:  # a failed re-run is reported, never hidden
+                entry.update(status="failed", error=str(e))
+                continue
+            with self.lock:
+                start = self.tasks.get(t["task_id"], {}).get("started_at", 0)
+                written = {a["resource"] for a in self.actions if a["task_id"] == new_tid
+                           and a["kind"] == "write" and a["status"] == "ok" and a["changes"]}
+                stale = sorted((x for x in self.tasks.values()
+                                if x["started_at"] > start and x["task_id"] in before_repair and x["task_id"] not in queued
+                                and x["origin"] != "rerun" and x["task_id"] != new_tid
+                                and x["agent"] not in self.quarantined_agents
+                                and any(i["resource"] in written for i in self.context.get(x["task_id"], []))),
+                               key=lambda x: x["started_at"])
+            for x in stale:
+                queued.add(x["task_id"])
+                queue.append({"task_id": x["task_id"], "agent": x["agent"], "prompt": x["prompt"],
+                              "reason": f"read a record the re-run of {t['task_id']} changed"})
+            # keep the original order of work, so the last writer of a field is the same as it was
+            queue.sort(key=lambda q: self.tasks.get(q["task_id"], {}).get("started_at", 0))
         with self.lock:
             rep["finished_at"] = self.clock()
             rep["checks"] = self._checks(tr, rep, healthy_before)
@@ -641,10 +680,14 @@ class Gateway:
         src = tr["source"]
         if src.startswith("document:"):
             blocked = src.split(":", 1)[1] in self.quarantined_inputs
+            detail = src
         else:
-            blocked = src.split(":", 1)[1] in self.quarantined_agents
-        checks.append({"check": "the source is still contained after the repair (until someone releases it)",
-                       "ok": bool(blocked), "detail": src})
+            name = src.split(":", 1)[1]
+            fixed = name in rep.get("released_agents", [])
+            blocked = name in self.quarantined_agents or fixed
+            detail = f"{src} (fixed by the operator and released)" if fixed else src
+        checks.append({"check": "the source is contained after the repair (blocked, or fixed and released)",
+                       "ok": bool(blocked), "detail": detail})
         if tr["already_left"]:
             checks.append({"check": "nothing irreversible left before containment",
                            "ok": False, "detail": [a["id"] for a in tr["already_left"]]})
