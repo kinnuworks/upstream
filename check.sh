@@ -15,6 +15,8 @@ if [ -n "${CHECK_URL:-}" ]; then
   uv run python tests/e2e_mcp.py "$CHECK_URL"
 else
   if [ -f .env.local ]; then set -a; . ./.env.local; set +a; fi
+  # the backup model key, when present, is the one the agents use
+  if [ -n "${ANTHROPIC_API_KEY_BACKUP:-}" ]; then export ANTHROPIC_API_KEY="$ANTHROPIC_API_KEY_BACKUP"; fi
   PORT=8765 uv run python -m upstream.server > .kit/logs/check-server.log 2>&1 &
   srv=$!
   trap 'kill $srv 2>/dev/null || true' EXIT

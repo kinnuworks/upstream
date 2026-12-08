@@ -196,7 +196,8 @@ class Network:
         except BudgetError as e:
             summary, status = str(e), "not run"
         except anthropic.APIError as e:
-            summary, status = f"The model call failed: {e.__class__.__name__}", "model error"
+            msg = getattr(e, "message", None) or str(e)
+            summary, status = f"The model call failed: {e.__class__.__name__}: {msg[:200]}", "model error"
         self.gw.end_task(tid, status, summary)
         return {"task_id": tid, "agent": agent, "instruction": instruction, "status": status, "summary": summary}
 
@@ -231,7 +232,11 @@ class Network:
                 plan = steps or ([{"agent": agent, "instruction": prompt}] if agent else self.route(prompt))
                 job["plan"] = plan
                 for s in plan:
-                    job["steps"].append(self.run_agent(s["agent"], s["instruction"], origin=origin))
+                    step = self.run_agent(s["agent"], s["instruction"], origin=origin)
+                    job["steps"].append(step)
+                    if step["status"] in ("model error", "not run"):
+                        # the agents never worked: say so, never report a job that did nothing as done
+                        raise RuntimeError(f"{s['agent']} could not run. {step['summary']}")
                 job["status"] = "done"
             except Exception as e:  # reported on the job, never hidden
                 job.update(status="failed", error=f"{e.__class__.__name__}: {e}")
