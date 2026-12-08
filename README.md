@@ -24,7 +24,7 @@ Evidence, stated plainly: no real users yet; it was built for this hackathon. In
 > Claim: Upstream recovers cleanly in 500 of 500 fault scenarios.
 > Evidence type: Our own fault suite (scripted agents, not real users).
 > Data: 500 held-out scenarios (seeds 1001 to 1500) in a simulated admissions office: 174 poisoned documents, 170 hijacked finance agents, 156 records agents with an off-by-one bug. Clean recovery means every record field equals a clean run of the same work with the fault removed, every healthy change survives, and nothing extra was paid or sent.
-> Result: Upstream 500 of 500 (95% interval 99.2% to 100%), 100% of healthy work kept, 0 fields of damage left. Backup restore 51 of 500 (7.8% to 13.2%), 66.2% of healthy work kept, 3.08 fields of damage left on average. Undoing the bad agent only 186 of 500 (33.1% to 41.5%), 81.2% kept, 1.59 fields left.
+> Result: Upstream 500 of 500 (95% interval 99.2% to 100%), 100% of healthy work kept, 0 fields of damage left. Backup restore 48 of 500 (7.3% to 12.5%), 65.9% of healthy work kept, 3.07 fields of damage left on average. Undoing the bad agent only 177 of 500 (31.3% to 39.7%), 80.9% kept, 1.58 fields left.
 > Rerun: `uv run python evidence/fault_suite.py --seeds 1001-1500 --out evidence/results/test.csv` (code at commit 8d1156b). Limits: scripted, deterministic agents in our own model of an admissions office; 4 of the 500 faults were never flagged (hijacked refunds that matched a real refund request, so they did no damage).
 
 > Claim: with real AI agents on the live endpoint, a planted document is identified and contained in about 3 seconds and repaired in under 40.
