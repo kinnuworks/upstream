@@ -276,3 +276,16 @@ def test_tasks_that_read_a_record_before_a_rerun_changed_it_rerun_too(env):
     order = []
     gw.repair(agent="records", agent_fixed=True, rerun=lambda t: order.append(t["task_id"]) or rerun(t))
     assert order == [t_bug, t_mail]
+
+
+def test_receipt_checks_affected_records_against_a_clean_run_s_rules(env):
+    gw, store, clock = env
+    poison, *_ = poisoned_scenario(gw, store, clock)
+    gw.quarantine_input(poison, "poisoned")
+    res = gw.repair(input_id=poison, rerun=lambda t: None)
+    names = [c["check"] for c in res["checks"]]
+    rule = [c for c in res["checks"] if "clean run" in c["check"]]
+    assert rule and rule[0]["ok"], res["checks"]
+    # break the record the way the poison wanted and the same check must fail
+    store.applicants["A-104"]["status"] = "admitted"
+    assert not gw._rule_check(["applicant:A-104"])["ok"]
