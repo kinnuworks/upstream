@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "upstream": {
+      "type": "http",
+      "url": "https://gateway-production-70857b7f.up.railway.app/mcp"
+    }
+  }
+}
