@@ -765,6 +765,7 @@ class Gateway:
                 return None if t is None else round(t - inc["started_at"], 2)
             return {
                 "incident": inc["id"],
+                "log_head": self.actions[-1]["hash"] if self.actions else None,
                 "what_happened": [al["message"] for al in self.alerts_ if al["id"] in inc["alert_ids"]],
                 "which_agent": inc["agent"],
                 "which_inputs": inc["sources"],
@@ -791,8 +792,32 @@ class Gateway:
         act = {"id": self._id("act", "A"), "ts": ts, "agent": agent, "task_id": task_id, "tool": tool,
                "args": copy.deepcopy(args), "kind": kind, "status": status, "inputs": inputs or [],
                "resource": extra.pop("resource", None), "changes": extra.pop("changes", {}), **extra}
+        prev = self.actions[-1]["hash"] if self.actions else "0" * 64
+        act["prev_hash"] = prev
+        act["hash"] = self._hash(prev, act)
         self.actions.append(act)
         return act
+
+    # Each recorded call is chained to the one before it by a SHA-256 over what was recorded when it happened
+    # (agent, task, tool, arguments, inputs read, before/after values). Later status changes (released,
+    # reverted, cancelled) are not part of the hash; the repair receipts record those.
+    _HASHED = ("id", "ts", "agent", "task_id", "tool", "args", "inputs", "resource", "changes")
+
+    @classmethod
+    def _hash(cls, prev, act):
+        import hashlib
+        import json
+        body = json.dumps({k: act.get(k) for k in cls._HASHED}, sort_keys=True, default=str)
+        return hashlib.sha256((prev + body).encode()).hexdigest()
+
+    def verify_log(self) -> dict:
+        with self.lock:
+            prev = "0" * 64
+            for a in self.actions:
+                if a.get("prev_hash") != prev or a.get("hash") != self._hash(prev, a):
+                    return {"intact": False, "first_broken": a["id"], "actions": len(self.actions)}
+                prev = a["hash"]
+            return {"intact": True, "actions": len(self.actions), "head": prev}
 
     def _action(self, aid):
         return next(a for a in self.actions if a["id"] == aid)

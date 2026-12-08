@@ -214,6 +214,13 @@ def get_recovery_receipt(incident_id: str = "") -> dict:
 
 
 @mcp.tool()
+def verify_log() -> dict:
+    """Check that the action log hasn't been edited: every recorded call is chained to the one before it by a
+    SHA-256 hash. Returns intact true with the chain head, or the first action whose record no longer matches."""
+    return GW.verify_log()
+
+
+@mcp.tool()
 def get_system_health() -> dict:
     """One-screen status: agents and their status, running jobs, open alerts and incidents, held actions,
     quarantined inputs, the admissions data totals, and today's model spend against its budget."""
